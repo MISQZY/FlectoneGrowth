@@ -1,7 +1,52 @@
-# FlectoneGrowth — Release Notes (v0.1.1 → v0.2.7)
+# FlectoneGrowth — Release Notes (v0.1.1 → v0.3.0)
 
 A summary of everything new for players and server owners since v0.1.1,
 newest first.
+
+---
+
+## v0.3.0
+
+- **Java 21 bytecode & full MC 1.20.5–1.21.x / 26.2 compatibility.**
+  - Dynamically resolves `minecraft:scale` / `generic.scale` via `Registry.ATTRIBUTE`.
+  - Uses Adventure `JSONOptions.compatibility()` in `LegacyText.PaperBridge` so clickable/hoverable messages work on both Paper 1.20.5–1.21.4 and Paper 1.21.5+ / 26.2.
+  - Preserves `Multi-Release: true` in the final plugin JAR manifest and relocates all bundled dependencies (including H2, MySQL Connector/J, MariaDB Client, and Gson) with merged `META-INF/services/java.sql.Driver`.
+- **Database schema `0.3.0` (Bedrock / Geyser support) & storage hardening.**
+  - Widened `player.username` to `VARCHAR(32)` (with case-insensitive indexing added in `0.2.11`) so prefixed Geyser/Floodgate gamertags never hit truncation errors.
+  - Switched H2 to embedded single-JVM mode (`DB_CLOSE_ON_EXIT=FALSE`) without opening an `AUTO_SERVER` TCP port.
+  - Hardened JDBC URL validation against encoded/dangerous driver parameters and address-equals host injection, made DDL migrations idempotent on MySQL/MariaDB, added H2 parent-row locking, and restricted automatic legacy table renaming to pre-rebrand `playergrowth_*` tables only.
+- **Playtime, concurrency, and cross-server sync fixes.**
+  - Fixed session checkpointing so quitting records only the elapsed session delta (using a monotonic `System.nanoTime()` timer) instead of adding the cumulative total, and added a synchronous shutdown flush so online session playtime is preserved on server stop.
+  - Serialized per-player async storage operations, prevented half-loaded/ghost profiles from entering `ProfileCache`, and made incoming cross-server sync messages re-read authoritative database state instead of trusting raw packet values.
+  - Added payload size bounds in the Velocity relay and channel-listener filtering in `BukkitNetworkMessenger`.
+- **FlectonePulse, PlaceholderAPI, and command reliability.**
+  - Moved FlectonePulse integration onto its stable public API (`1.15.2`), fixed `<fcolor:N>` theme expansion, and guarded lifecycle/disable hooks against stale listeners and `IllegalPluginAccessException`.
+  - Fixed `PlaceholderAPIHook` null-player NPE, eliminated off-thread Bukkit/NMS calls via volatile online snapshots, and synced PAPI registration/cache on `/fg reload`.
+  - Rewrote `/fg migrate playtime` to run off-thread with batch writes (`addPlayTimeBatch`) and an in-progress guard; fixed `GrowthBlockCache` ceiling/single-wall collision checks; improved command suggestions and localized parse errors.
+- **Console hygiene & backups.**
+  - Consolidated repeated storage/network failures behind rate-limited `PluginLog` (full traces at `FINE`) and moved config backups into `backups/`.
+  - Expanded automated JUnit coverage across `core`, `minecraft:bukkit`, and `minecraft:velocity`.
+
+---
+
+## v0.2.10
+
+- Clamped incoming cross-server scale sync values instead of applying them unvalidated.
+- Serialized `/flectonegrowth reload` against overlapping invocations and added a warning when `network.sync-enabled` changes require a restart.
+- Fixed a quit-then-rejoin race that could corrupt a player's `last_seen` / `ProfileCache` entry.
+- Caught YAML syntax errors gracefully on startup and reload, reporting reload failure cleanly back to the command sender.
+
+---
+
+## v0.2.9
+
+- Internal stability and FlectonePulse integration refinements prior to migrating to the stable public API.
+
+---
+
+## v0.2.8
+
+- Added indexed case-insensitive username lookups (`VARCHAR_IGNORECASE` on H2, `utf8mb4_unicode_ci` + `idx_player_username` on MySQL/MariaDB) to speed up join/offline lookups.
 
 ---
 
