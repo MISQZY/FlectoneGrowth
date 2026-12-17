@@ -41,24 +41,34 @@ public final class LegacyTableMigration {
     /** Tried in order for each table still missing under the target prefix - the historical pre-rebrand name, then this project's own default. */
     private static final List<String> OLD_PREFIXES = List.of("playergrowth_", "flectonegrowth_");
 
+    /** Parent {@code player} table MUST be renamed first so child FK references stay aligned. */
     private static final List<String> TABLES = List.of(
-            "scales", "genders", "growth_time", "schema_version", "playtime");
+            "player", "scales", "genders", "growth_time", "schema_version", "playtime");
 
     private LegacyTableMigration() {}
 
     public static void renameIfNeeded(Connection conn, Logger logger, String storageName, String targetPrefix) throws SQLException {
         DatabaseMetaData meta = conn.getMetaData();
+        String catalog = conn.getCatalog();
+        String schema = conn.getSchema();
+        String escape = meta.getSearchStringEscape();
+        boolean isH2 = "H2".equalsIgnoreCase(storageName);
+
         for (String table : TABLES) {
             String newName = targetPrefix + table;
-            if (tableExists(meta, newName)) continue; // already under the currently-configured name
+            if (tableExists(meta, catalog, schema, escape, newName)) continue; // already under the currently-configured name
 
             for (String oldPrefix : OLD_PREFIXES) {
                 if (oldPrefix.equals(targetPrefix)) continue; // renaming a prefix to itself isn't a migration
                 String oldName = oldPrefix + table;
-                if (!tableExists(meta, oldName)) continue;
+                if (!tableExists(meta, catalog, schema, escape, oldName)) continue;
 
                 try (Statement stmt = conn.createStatement()) {
                     stmt.executeUpdate("ALTER TABLE " + oldName + " RENAME TO " + newName);
+                    if (isH2 && "player".equals(table)) {
+                        // Drop the old-prefixed index name on H2 so createTables() builds a single cleanly named index.
+                        stmt.executeUpdate("DROP INDEX IF EXISTS idx_" + oldName + "_username");
+                    }
                 }
                 logger.info(storageName + ": renamed table " + oldName + " to " + newName);
                 break; // only one old-prefixed copy of a given table can exist at a time
@@ -67,19 +77,34 @@ public final class LegacyTableMigration {
     }
 
     /**
-     * Tries the name as given first (matches MySQL/MariaDB, which store
-     * these unquoted identifiers verbatim in lowercase as created), then
-     * uppercased (matches H2, which folds unquoted identifiers to uppercase
-     * internally) - {@link DatabaseMetaData#getTables} needs an exact match
-     * on the pattern, unlike a DML statement referencing the same unquoted
-     * name, which every one of these dialects case-folds for you.
+     * Scopes lookup strictly to the active catalog/schema and TABLE objects,
+     * escaping SQL {@code LIKE} wildcards ({@code _}, {@code %}) so underscores
+     * in prefixes match literally and MySQL never matches tables in sibling databases.
      */
-    private static boolean tableExists(DatabaseMetaData meta, String tableName) throws SQLException {
-        try (ResultSet rs = meta.getTables(null, null, tableName, null)) {
+    private static boolean tableExists(DatabaseMetaData meta, String catalog, String schema,
+                                       String escape, String tableName) throws SQLException {
+        String[] types = {"TABLE"};
+        String escaped = escapeLike(tableName, escape);
+        try (ResultSet rs = meta.getTables(catalog, schema, escaped, types)) {
             if (rs.next()) return true;
         }
-        try (ResultSet rs = meta.getTables(null, null, tableName.toUpperCase(Locale.ROOT), null)) {
-            return rs.next();
+        String upper = escapeLike(tableName.toUpperCase(Locale.ROOT), escape);
+        if (!upper.equals(escaped)) {
+            try (ResultSet rs = meta.getTables(catalog, schema, upper, types)) {
+                return rs.next();
+            }
         }
+        return false;
+    }
+
+    private static String escapeLike(String pattern, String escape) {
+        if (escape == null || escape.isEmpty()) return pattern;
+        StringBuilder sb = new StringBuilder(pattern.length() + 4);
+        for (int i = 0; i < pattern.length(); i++) {
+            char c = pattern.charAt(i);
+            if (c == '_' || c == '%') sb.append(escape);
+            sb.append(c);
+        }
+        return sb.toString();
     }
 }

@@ -1,16 +1,24 @@
 package org.misqzy.flectonegrowth.bukkit;
 
-import net.kyori.adventure.audience.Audience;
 import net.kyori.adventure.text.Component;
+import net.kyori.adventure.text.KeybindComponent;
+import net.kyori.adventure.text.TranslatableComponent;
+import net.kyori.adventure.text.TranslationArgument;
 import net.kyori.adventure.text.event.ClickEvent;
 import net.kyori.adventure.text.event.HoverEvent;
 import net.kyori.adventure.text.format.Style;
 import net.kyori.adventure.text.format.TextColor;
 import net.kyori.adventure.text.format.TextDecoration;
+import net.kyori.adventure.text.serializer.gson.GsonComponentSerializer;
 import net.md_5.bungee.api.ChatColor;
 import net.md_5.bungee.api.chat.BaseComponent;
 import net.md_5.bungee.api.chat.TextComponent;
+import net.md_5.bungee.api.chat.hover.content.Text;
 import org.bukkit.command.CommandSender;
+
+import java.lang.reflect.Method;
+import java.util.ArrayList;
+import java.util.List;
 
 /**
  * The single message-delivery path this module uses, on any Bukkit-API
@@ -78,15 +86,68 @@ import org.bukkit.command.CommandSender;
 @SuppressWarnings("deprecation")
 public final class LegacyText {
 
+    private static final PaperBridge PAPER_BRIDGE = PaperBridge.detect();
+
     private LegacyText() {}
 
     public static void send(CommandSender sender, Component component) {
-        if (sender instanceof Audience audience) {
-            audience.sendMessage(component);
+        if (PAPER_BRIDGE != null && PAPER_BRIDGE.trySend(sender, component)) {
             return;
         }
 
         sender.spigot().sendMessage(toBungee(component));
+    }
+
+    /**
+     * Bridges our Shadow-relocated Adventure {@link Component} into Paper's
+     * unrelocated {@code net.kyori.adventure.audience.Audience} via JSON
+     * serialization. Package prefix is assembled dynamically so Shadow's
+     * string relocator never rewrites the server-side class names.
+     */
+    private static final class PaperBridge {
+        private final Class<?> audienceClass;
+        private final Object serverGsonSerializer;
+        private final Method deserialize;
+        private final Method sendMessage;
+
+        private PaperBridge(Class<?> audienceClass, Object serverGsonSerializer, Method deserialize, Method sendMessage) {
+            this.audienceClass = audienceClass;
+            this.serverGsonSerializer = serverGsonSerializer;
+            this.deserialize = deserialize;
+            this.sendMessage = sendMessage;
+        }
+
+        static PaperBridge detect() {
+            try {
+                String adv = String.join(".", "net", "kyori", "adventure");
+                Class<?> audienceClass = Class.forName(adv + ".audience.Audience");
+                Class<?> componentClass = Class.forName(adv + ".text.Component");
+                Class<?> gsonClass = Class.forName(adv + ".text.serializer.gson.GsonComponentSerializer");
+                Object gson = gsonClass.getMethod("gson").invoke(null);
+                Method deserialize;
+                try {
+                    deserialize = gsonClass.getMethod("deserialize", String.class);
+                } catch (NoSuchMethodException e) {
+                    deserialize = gsonClass.getMethod("deserialize", Object.class);
+                }
+                Method sendMessage = audienceClass.getMethod("sendMessage", componentClass);
+                return new PaperBridge(audienceClass, gson, deserialize, sendMessage);
+            } catch (ReflectiveOperationException | LinkageError e) {
+                return null;
+            }
+        }
+
+        boolean trySend(CommandSender sender, Component component) {
+            if (!audienceClass.isInstance(sender)) return false;
+            try {
+                String json = GsonComponentSerializer.gson().serialize(component);
+                Object serverComponent = deserialize.invoke(serverGsonSerializer, json);
+                sendMessage.invoke(sender, serverComponent);
+                return true;
+            } catch (ReflectiveOperationException | RuntimeException | LinkageError e) {
+                return false;
+            }
+        }
     }
 
     private static BaseComponent[] toBungee(Component component) {
@@ -94,8 +155,22 @@ public final class LegacyText {
     }
 
     private static BaseComponent convert(Component component) {
-        TextComponent bungee = new TextComponent(
-                component instanceof net.kyori.adventure.text.TextComponent text ? text.content() : "");
+        BaseComponent bungee;
+        if (component instanceof net.kyori.adventure.text.TextComponent text) {
+            bungee = new TextComponent(text.content());
+        } else if (component instanceof TranslatableComponent translatable) {
+            List<BaseComponent> args = new ArrayList<>();
+            for (TranslationArgument arg : translatable.arguments()) {
+                args.add(convert(arg.asComponent()));
+            }
+            var tr = new net.md_5.bungee.api.chat.TranslatableComponent(translatable.key());
+            tr.setWith(args);
+            bungee = tr;
+        } else if (component instanceof KeybindComponent keybind) {
+            bungee = new net.md_5.bungee.api.chat.KeybindComponent(keybind.keybind());
+        } else {
+            bungee = new TextComponent("");
+        }
         applyStyle(bungee, component.style());
         applyClick(bungee, component);
         applyHover(bungee, component);
@@ -147,6 +222,6 @@ public final class LegacyText {
         if (hover == null || hover.action() != HoverEvent.Action.SHOW_TEXT) return;
         Component hoverText = (Component) hover.value();
         bungee.setHoverEvent(new net.md_5.bungee.api.chat.HoverEvent(
-                net.md_5.bungee.api.chat.HoverEvent.Action.SHOW_TEXT, toBungee(hoverText)));
+                net.md_5.bungee.api.chat.HoverEvent.Action.SHOW_TEXT, new Text(toBungee(hoverText))));
     }
 }

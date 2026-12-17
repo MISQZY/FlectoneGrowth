@@ -13,12 +13,12 @@ import java.util.function.Consumer;
 
 /**
  * Implements {@link NetworkMessenger} over Bukkit plugin messaging. Bukkit
- * only lets a plugin message be sent *through* an online player - there is
+ * only lets a plugin message be sent <i>through</i> an online player - there is
  * no server-to-proxy channel independent of a player connection - so
- * {@link #broadcast} picks any currently online player as the carrier. If
- * nobody is online, there is nobody on the other end of the network to act
- * on the message at that instant either, so it is silently dropped rather
- * than queued for later.
+ * {@link #broadcast} picks any currently online player on this backend server
+ * as the carrier. If this backend server has zero online players at the moment
+ * {@link #broadcast} runs, the message cannot be sent and is dropped (sibling
+ * servers still pick up persisted DB changes on join/reload).
  */
 @RequiredArgsConstructor
 public final class BukkitNetworkMessenger implements NetworkMessenger, PluginMessageListener {
@@ -32,6 +32,7 @@ public final class BukkitNetworkMessenger implements NetworkMessenger, PluginMes
     }
 
     public void unregister() {
+        this.handler = null;
         plugin.getServer().getMessenger().unregisterOutgoingPluginChannel(plugin, SyncMessageCodec.CHANNEL);
         plugin.getServer().getMessenger().unregisterIncomingPluginChannel(plugin, SyncMessageCodec.CHANNEL, this);
     }
@@ -41,7 +42,7 @@ public final class BukkitNetworkMessenger implements NetworkMessenger, PluginMes
         Player carrier = Bukkit.getServer().getOnlinePlayers().stream().findAny().orElse(null);
         if (carrier == null) {
             plugin.getLogger().fine("Sync message " + message.type() + " for " + message.playerUuid()
-                    + " not relayed: no online player to carry it");
+                    + " not relayed: no online player on this server to carry it");
             return;
         }
         carrier.sendPluginMessage(plugin, SyncMessageCodec.CHANNEL, SyncMessageCodec.encode(message));
@@ -57,10 +58,13 @@ public final class BukkitNetworkMessenger implements NetworkMessenger, PluginMes
         if (!SyncMessageCodec.CHANNEL.equals(channel)) return;
         Consumer<SyncMessage> currentHandler = handler;
         if (currentHandler == null) return;
+        SyncMessage message;
         try {
-            currentHandler.accept(SyncMessageCodec.decode(bytes));
+            message = SyncMessageCodec.decode(bytes);
         } catch (IllegalArgumentException e) {
             org.misqzy.flectonegrowth.common.log.PluginLog.warn(plugin.getLogger(), "Decoding sync message", e);
+            return;
         }
+        currentHandler.accept(message);
     }
 }

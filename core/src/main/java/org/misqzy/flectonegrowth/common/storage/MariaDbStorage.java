@@ -4,7 +4,7 @@ import java.util.logging.Logger;
 
 public final class MariaDbStorage extends AbstractSqlStorage {
 
-    private static final String DEFAULT_PARAMS = "useSSL=false&serverTimezone=UTC";
+    private static final String DEFAULT_PARAMS = "sslMode=disable&timezone=UTC";
 
     public MariaDbStorage(Logger logger, SqlConnectionSettings settings, String pluginVersion) {
         super(logger, settings, pluginVersion);
@@ -12,8 +12,7 @@ public final class MariaDbStorage extends AbstractSqlStorage {
 
     @Override
     protected String buildJdbcUrl(SqlConnectionSettings settings) {
-        String params = settings.params().isBlank() ? DEFAULT_PARAMS : settings.params();
-        return "jdbc:mariadb://" + settings.host() + ":" + settings.port() + "/" + settings.database() + "?" + params;
+        return buildSanitizedJdbcUrl("jdbc:mariadb://", settings, DEFAULT_PARAMS);
     }
 
     @Override protected String driverClassName() { return "org.mariadb.jdbc.Driver"; }

@@ -47,17 +47,19 @@ storage:
     username: root
     password: ''
     # Prepended to every table name (flectonegrowth_scales, etc.) - no
-    # trailing '_' needed, it's added automatically. Lets a network sharing
-    # one physical database run more than one FlectoneGrowth instance against
-    # it without their tables colliding. Existing tables are renamed
-    # automatically the first time this changes (see LegacyTableMigration),
-    # same mechanism as the PlayerGrowth -> FlectoneGrowth rebrand. Only used
-    # by MYSQL/MARIADB/H2 - ignored by YAML storage.
+    # trailing '_' needed, it's added automatically. Must start with a letter
+    # and contain only letters, digits, and '_' (up to 32 chars).
+    # Existing playergrowth_* or flectonegrowth_* tables in the same database
+    # are automatically renamed to this prefix on startup (see LegacyTableMigration).
+    # If running multiple instances in one physical database, give every instance
+    # its own non-default prefix before first startup (or use separate databases).
+    # Only used by MYSQL/MARIADB/H2 - ignored by YAML storage.
     table-prefix: 'flectonegrowth'
     # Raw JDBC URL query string appended after '?', e.g.
-    # 'useSSL=true&characterEncoding=utf8'. Leave blank (default) to use this
-    # plugin's own built-in defaults for the configured storage.type. Only
-    # used by MYSQL/MARIADB.
+    # 'sslMode=REQUIRED&characterEncoding=utf8' (MySQL) or
+    # 'sslMode=verify-full&timezone=UTC' (MariaDB). Enable TLS for remote
+    # databases. Leave blank (default) to use built-in defaults. Only used by
+    # MYSQL/MARIADB.
     params: ''
     pool:
       maximum-pool-size: 10
@@ -67,8 +69,10 @@ storage:
       max-lifetime: 1800000
 
 network:
-  # Enable to relay cache-invalidation messages across a network sharing
-  # one database. Requires storage.type to be a shared backend (MYSQL/MARIADB).
+  # Enable to relay cache-invalidation messages across a Velocity network sharing
+  # one database. Requires FlectoneGrowth installed on Velocity, a shared SQL
+  # backend (MYSQL/MARIADB), and unique 'server:' IDs per backend server.
+  # Do NOT enable on standalone or BungeeCord/Waterfall servers.
   # Growth playtime is only tracked centrally (consistent across every
   # backend server) when this is true; with it off, each server falls back
   # to its own local play-time statistic, same as running standalone.

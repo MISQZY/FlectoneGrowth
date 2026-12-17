@@ -1,33 +1,41 @@
 package org.misqzy.flectonegrowth.common.storage;
 
+import java.util.regex.Pattern;
+
 /**
- * The five table names {@link AbstractSqlStorage}/{@link H2Storage} read and
+ * The six table names {@link AbstractSqlStorage}/{@link H2Storage} read and
  * write, each {@link #prefix} + a fixed suffix - {@code storage.database.table-prefix}
- * in config.yml, default {@code "flectonegrowth"} (this project's table
- * names since the PlayerGrowth -> FlectoneGrowth rebrand, see
- * {@link org.misqzy.flectonegrowth.common.storage.migration.LegacyTableMigration}),
- * so a network sharing one physical database can run more than one
- * FlectoneGrowth instance against it without their tables colliding.
+ * in config.yml, default {@code "flectonegrowth"}.
  *
- * <p>The compact constructor normalises {@link #prefix} to always end in
- * {@code _} (or be empty) so an admin configures a plain name like
- * {@code "mynetwork"} - the separator is this class's job, not something to
- * remember to type. Already-underscore-terminated values (including this
- * project's own {@code "flectonegrowth_"} default from before this
- * normalisation existed) pass through unchanged rather than gaining a second
- * underscore, and every other consumer of {@link #prefix} (e.g.
- * {@code LegacyTableMigration}'s plain string concatenation) never needs to
- * know this rule exists.</p>
+ * <p>The compact constructor validates {@link #prefix} as a safe SQL identifier
+ * (empty or {@code [A-Za-z][A-Za-z0-9_]{0,31}}) before normalizing it to end in
+ * {@code _}, preventing SQL injection and MySQL 64-char constraint-name overflows.</p>
  */
 public record TableNames(String prefix) {
+
+    public static final String DEFAULT_PREFIX = "flectonegrowth";
+    private static final Pattern VALID_PREFIX = Pattern.compile("^[A-Za-z][A-Za-z0-9_]{0,31}$");
 
     public TableNames {
         prefix = normalize(prefix);
     }
 
+    public static boolean isValidPrefix(String raw) {
+        if (raw == null || raw.isBlank()) return true;
+        String trimmed = raw.trim();
+        String base = trimmed.endsWith("_") ? trimmed.substring(0, trimmed.length() - 1) : trimmed;
+        if (base.isEmpty()) return false;
+        return VALID_PREFIX.matcher(base).matches();
+    }
+
     private static String normalize(String prefix) {
         if (prefix == null || prefix.isBlank()) return "";
-        return prefix.endsWith("_") ? prefix : prefix + "_";
+        String trimmed = prefix.trim();
+        if (!isValidPrefix(trimmed)) {
+            throw new IllegalArgumentException(
+                    "Invalid SQL table-prefix '" + prefix + "': must start with a letter and contain only [A-Za-z0-9_] (max 32 chars)");
+        }
+        return trimmed.endsWith("_") ? trimmed : trimmed + "_";
     }
 
     public String scales() { return prefix + "scales"; }

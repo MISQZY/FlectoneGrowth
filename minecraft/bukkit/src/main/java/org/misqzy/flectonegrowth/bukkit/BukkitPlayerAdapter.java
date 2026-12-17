@@ -3,13 +3,14 @@ package org.misqzy.flectonegrowth.bukkit;
 import lombok.RequiredArgsConstructor;
 import net.kyori.adventure.text.Component;
 import org.bukkit.Location;
-import org.bukkit.Material;
+import org.bukkit.NamespacedKey;
+import org.bukkit.Registry;
 import org.bukkit.Statistic;
 import org.bukkit.World;
 import org.bukkit.attribute.Attribute;
 import org.bukkit.attribute.AttributeInstance;
-import org.bukkit.block.Block;
 import org.bukkit.entity.Player;
+import org.bukkit.util.BoundingBox;
 import org.misqzy.flectonegrowth.common.platform.PlatformPlayer;
 
 import java.util.UUID;
@@ -24,6 +25,19 @@ import java.util.UUID;
 public final class BukkitPlayerAdapter implements PlatformPlayer {
 
     private static final long TICKS_PER_SECOND = 20L;
+
+    /**
+     * Resolved once via {@link Registry#ATTRIBUTE} so this binary works across
+     * both MC 1.20.5–1.21.1 ({@code generic.scale}) and MC 1.21.2–26.2+
+     * ({@code scale}) without triggering {@link NoSuchFieldError} or
+     * {@link IncompatibleClassChangeError}.
+     */
+    private static final Attribute SCALE_ATTRIBUTE = resolveScaleAttribute();
+
+    private static Attribute resolveScaleAttribute() {
+        Attribute attr = Registry.ATTRIBUTE.get(NamespacedKey.minecraft("scale"));
+        return attr != null ? attr : Registry.ATTRIBUTE.get(NamespacedKey.minecraft("generic.scale"));
+    }
 
     // Not @Getter - the public accessor is intentionally named bukkit(), not
     // player(), so it stays hand-written rather than fighting Lombok's
@@ -47,13 +61,15 @@ public final class BukkitPlayerAdapter implements PlatformPlayer {
 
     @Override
     public Double currentScale() {
-        AttributeInstance attr = player.getAttribute(Attribute.SCALE);
+        if (SCALE_ATTRIBUTE == null) return null;
+        AttributeInstance attr = player.getAttribute(SCALE_ATTRIBUTE);
         return attr != null ? attr.getBaseValue() : null;
     }
 
     @Override
     public void applyScale(double scale) {
-        AttributeInstance attr = player.getAttribute(Attribute.SCALE);
+        if (SCALE_ATTRIBUTE == null || !Double.isFinite(scale)) return;
+        AttributeInstance attr = player.getAttribute(SCALE_ATTRIBUTE);
         if (attr != null) attr.setBaseValue(scale);
     }
 
@@ -62,41 +78,42 @@ public final class BukkitPlayerAdapter implements PlatformPlayer {
         Location loc = player.getLocation();
         int bx = loc.getBlockX(), by = loc.getBlockY(), bz = loc.getBlockZ();
         World world = player.getWorld();
+        BoundingBox currentBox = player.getBoundingBox();
 
-        // The actual scan only runs when the player's block position (or
-        // world) differs from the last check - see GrowthBlockCache.
+        // Check whether a slight upward/outward growth step would collide with
+        // an impassable block (handles ceilings for max-scale > 1.0 as well as
+        // narrow enclosures without pausing growth next to a single wall or
+        // passable blocks like signs/carpets).
         return GrowthBlockCache.compute(player.getUniqueId(), world.getUID(), bx, by, bz,
-                () -> scanForSolidBlocks(world, bx, by, bz));
+                () -> scanForCollisions(world, currentBox));
     }
 
-    /**
-     * Single pass over the 3x3 column at foot/head level, skipping only the
-     * player's own feet block - 17 {@code world.getBlockAt} calls, including
-     * the block above the head, without querying it twice or re-resolving
-     * {@code world} on every call. Only invoked by {@link GrowthBlockCache}
-     * when the position it's keyed on has actually changed.
-     *
-     * <p>Each column's chunk is checked with {@link World#isChunkLoaded(int, int)}
-     * before touching it - {@code getBlockAt} on an unloaded chunk forces a
-     * synchronous chunk load on whatever thread calls it, and this runs on
-     * the main thread every growth tick. An unloaded neighbor is treated as
-     * "not solid" rather than paying for that load.</p>
-     */
-    private static boolean scanForSolidBlocks(World world, int bx, int by, int bz) {
-        for (int x = bx - 1; x <= bx + 1; x++) {
-            for (int z = bz - 1; z <= bz + 1; z++) {
+    private static boolean scanForCollisions(World world, BoundingBox currentBox) {
+        // Test a small headroom/width growth margin above the player's current box.
+        BoundingBox grown = currentBox.clone().expand(0.05, 0.0, 0.05, 0.05, 0.15, 0.05);
+        int minX = (int) Math.floor(grown.getMinX());
+        int maxX = (int) Math.floor(grown.getMaxX());
+        int minY = (int) Math.floor(grown.getMinY());
+        int maxY = (int) Math.floor(grown.getMaxY());
+        int minZ = (int) Math.floor(grown.getMinZ());
+        int maxZ = (int) Math.floor(grown.getMaxZ());
+
+        for (int x = minX; x <= maxX; x++) {
+            for (int z = minZ; z <= maxZ; z++) {
                 if (!world.isChunkLoaded(x >> 4, z >> 4)) continue;
-                for (int y = by; y <= by + 1; y++) {
-                    if (x == bx && y == by && z == bz) continue;
-                    if (isSolid(world.getBlockAt(x, y, z))) return true;
+                for (int y = minY; y <= maxY; y++) {
+                    var block = world.getBlockAt(x, y, z);
+                    if (block.isPassable()) continue;
+                    var shape = block.getCollisionShape();
+                    for (BoundingBox box : shape.getBoundingBoxes()) {
+                        BoundingBox shifted = box.clone().shift(x, y, z);
+                        if (shifted.overlaps(grown) && !shifted.overlaps(currentBox)) {
+                            return true;
+                        }
+                    }
                 }
             }
         }
         return false;
-    }
-
-    private static boolean isSolid(Block block) {
-        Material mat = block.getType();
-        return !mat.isAir() && mat.isSolid();
     }
 }

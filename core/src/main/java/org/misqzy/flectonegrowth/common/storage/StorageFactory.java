@@ -1,5 +1,6 @@
 package org.misqzy.flectonegrowth.common.storage;
 
+import org.misqzy.flectonegrowth.common.BuildVersion;
 import org.misqzy.flectonegrowth.common.config.CoreConfig;
 
 import java.io.File;
@@ -10,11 +11,15 @@ public final class StorageFactory {
     private StorageFactory() {}
 
     public static Storage create(Logger logger, File dataFolder, CoreConfig config) {
+        return create(logger, dataFolder, config, BuildVersion.VERSION);
+    }
+
+    public static Storage create(Logger logger, File dataFolder, CoreConfig config, String pluginVersion) {
         return switch (config.storageType()) {
             case YAML -> new YamlStorage(logger, dataFolder);
-            case H2 -> new H2Storage(logger, dataFolder, config.version(), config.dbTablePrefix());
-            case MYSQL -> new MySQLStorage(logger, connectionSettings(config), config.version());
-            case MARIADB -> new MariaDbStorage(logger, connectionSettings(config), config.version());
+            case H2 -> new H2Storage(logger, dataFolder, pluginVersion, config.dbTablePrefix());
+            case MYSQL -> new MySQLStorage(logger, connectionSettings(config), pluginVersion);
+            case MARIADB -> new MariaDbStorage(logger, connectionSettings(config), pluginVersion);
         };
     }
 

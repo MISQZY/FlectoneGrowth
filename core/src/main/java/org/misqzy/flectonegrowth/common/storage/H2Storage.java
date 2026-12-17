@@ -4,30 +4,28 @@ import com.zaxxer.hikari.HikariConfig;
 import com.zaxxer.hikari.HikariDataSource;
 import org.misqzy.flectonegrowth.common.domain.PlayTime;
 import org.misqzy.flectonegrowth.common.domain.StoredPlayerData;
+import org.misqzy.flectonegrowth.common.log.PluginLog;
 import org.misqzy.flectonegrowth.common.storage.migration.LegacyTableMigration;
 import org.misqzy.flectonegrowth.common.storage.migration.SchemaVersionStore;
 
 import java.io.File;
 import java.sql.Connection;
+import java.sql.DatabaseMetaData;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.util.Locale;
+import java.util.Map;
 import java.util.UUID;
-import org.misqzy.flectonegrowth.common.log.PluginLog;
 import java.util.logging.Logger;
 
 /**
  * Embedded, file-based default storage - zero external setup required.
- *
- * <p>Deliberately does <b>not</b> extend {@link AbstractSqlStorage}: H2's
- * default SQL mode does not understand MySQL's {@code ON DUPLICATE KEY
- * UPDATE} syntax (that only works under H2's MySQL compatibility mode,
- * which this plugin does not force on). Using {@code MERGE INTO} here
- * keeps H2 correct under its native dialect instead of silently relying on
- * a compatibility mode that another plugin/driver version could disable.</p>
+ * Uses H2's native dialect ({@code MERGE INTO}, {@code BOOLEAN}, {@code VARCHAR_IGNORECASE}).
  */
 public final class H2Storage implements Storage {
+
+    private static final int MAX_USERNAME_LENGTH = 32;
 
     private final Logger logger;
     private final File dataFolder;
@@ -56,7 +54,12 @@ public final class H2Storage implements Storage {
         File dbDir = new File(dataFolder, "data");
         //noinspection ResultOfMethodCallIgnored
         dbDir.mkdirs();
-        String jdbcUrl = "jdbc:h2:" + new File(dbDir, "database").getAbsolutePath() + ";AUTO_SERVER=TRUE";
+        String dbPath = new File(dbDir, "database").getAbsolutePath();
+        if (dbPath.indexOf(';') >= 0) {
+            logger.warning("H2 database path contains ';' which H2 interprets as URL options: " + dbPath);
+        }
+        // Embedded single-JVM mode (no AUTO_SERVER TCP socket exposure or container hostname bind failures).
+        String jdbcUrl = "jdbc:h2:file:" + dbPath + ";DB_CLOSE_ON_EXIT=FALSE";
 
         HikariConfig cfg = new HikariConfig();
         cfg.setJdbcUrl(jdbcUrl);
@@ -64,21 +67,53 @@ public final class H2Storage implements Storage {
         cfg.setMaximumPoolSize(5);
         cfg.setMinimumIdle(1);
         cfg.setConnectionTimeout(10_000L);
-        // Same safety net AbstractSqlStorage's pool gets - recordJoin below is the one method in
-        // this class managing its own PreparedStatements by hand instead of going through SqlOps,
-        // so leak detection here specifically covers a future edit reintroducing a leak there.
         cfg.setLeakDetectionThreshold(60_000);
         cfg.setPoolName("FlectoneGrowth-H2");
 
         try {
             dataSource = new HikariDataSource(cfg);
-            renameLegacyTablesIfNeeded();
-            createTables();
-            migrateSchemaIfNeeded();
-            return testConnection();
+            try (Connection conn = dataSource.getConnection()) {
+                LegacyTableMigration.renameIfNeeded(conn, logger, "H2", tables.prefix());
+                if (tableExists(conn, tables.schemaVersion())) {
+                    SchemaVersionStore.migrateIfNeeded(conn, StorageType.H2, tables, upsertSchemaVersionSql, pluginVersion, logger, "H2");
+                    createTables(conn);
+                } else {
+                    createTables(conn);
+                    SchemaVersionStore.migrateIfNeeded(conn, StorageType.H2, tables, upsertSchemaVersionSql, pluginVersion, logger, "H2");
+                }
+            }
+            if (!testConnection()) {
+                closeAndClear();
+                return false;
+            }
+            return true;
         } catch (Exception e) {
+            closeAndClear();
             PluginLog.error(logger, "H2 initialisation", e);
             return false;
+        }
+    }
+
+    private void closeAndClear() {
+        HikariDataSource ds = this.dataSource;
+        this.dataSource = null;
+        if (ds != null && !ds.isClosed()) {
+            try {
+                ds.close();
+            } catch (Exception ignored) {
+                // Best-effort cleanup on failed init.
+            }
+        }
+    }
+
+    private static boolean tableExists(Connection conn, String tableName) throws SQLException {
+        DatabaseMetaData meta = conn.getMetaData();
+        String escape = meta.getSearchStringEscape();
+        String upper = tableName.toUpperCase(Locale.ROOT);
+        String escaped = escape == null || escape.isEmpty() ? upper
+                : upper.replace("_", escape + "_").replace("%", escape + "%");
+        try (ResultSet rs = meta.getTables(conn.getCatalog(), conn.getSchema(), escaped, new String[]{"TABLE"})) {
+            return rs.next();
         }
     }
 
@@ -97,50 +132,41 @@ public final class H2Storage implements Storage {
 
     @Override
     public void close() {
-        if (dataSource != null && !dataSource.isClosed()) dataSource.close();
+        closeAndClear();
     }
 
-    /** See {@link LegacyTableMigration} - renames this project's tables from their pre-rebrand {@code playergrowth_*} name (or the default {@code flectonegrowth_*} name, if {@link TableNames#prefix()} has just been customised) if an upgrading install still has them, before {@link #createTables()} would otherwise create fresh empty ones under the new name. */
-    private void renameLegacyTablesIfNeeded() throws SQLException {
-        try (Connection conn = dataSource.getConnection()) {
-            LegacyTableMigration.renameIfNeeded(conn, logger, "H2", tables.prefix());
-        }
-    }
-
-    private void createTables() throws SQLException {
-        try (Connection conn = dataSource.getConnection()) {
-            // Must exist before the FK-bearing tables below reference it.
-            executeUpdate(conn,
-                    "CREATE TABLE IF NOT EXISTS " + tables.player() + " (" +
-                            "id INT AUTO_INCREMENT PRIMARY KEY, uuid VARCHAR(36) NOT NULL UNIQUE, " +
-                            "username VARCHAR_IGNORECASE(16))");
-            executeUpdate(conn,
-                    "CREATE INDEX IF NOT EXISTS idx_" + tables.player() + "_username ON " + tables.player() + " (username)");
-            executeUpdate(conn,
-                    "CREATE TABLE IF NOT EXISTS " + tables.scales() + " (" +
-                            "player_id INT PRIMARY KEY, scale DOUBLE NOT NULL, " +
-                            "valid BOOLEAN NOT NULL DEFAULT TRUE, " +
-                            "FOREIGN KEY (player_id) REFERENCES " + tables.player() + "(id))");
-            executeUpdate(conn,
-                    "CREATE TABLE IF NOT EXISTS " + tables.genders() + " (" +
-                            "player_id INT PRIMARY KEY, gender_key VARCHAR(32) NOT NULL DEFAULT 'male', " +
-                            "valid BOOLEAN NOT NULL DEFAULT TRUE, " +
-                            "FOREIGN KEY (player_id) REFERENCES " + tables.player() + "(id))");
-            executeUpdate(conn,
-                    "CREATE TABLE IF NOT EXISTS " + tables.growthTime() + " (" +
-                            "player_id INT PRIMARY KEY, growth_seconds BIGINT NOT NULL, " +
-                            "valid BOOLEAN NOT NULL DEFAULT TRUE, " +
-                            "FOREIGN KEY (player_id) REFERENCES " + tables.player() + "(id))");
-            executeUpdate(conn,
-                    "CREATE TABLE IF NOT EXISTS " + tables.schemaVersion() + " (id INT PRIMARY KEY, version VARCHAR(32) NOT NULL)");
-            executeUpdate(conn,
-                    "CREATE TABLE IF NOT EXISTS " + tables.playtime() + " (" +
-                            "player_id INT NOT NULL, server VARCHAR(64) NOT NULL DEFAULT '', " +
-                            "first_seen BIGINT NOT NULL, last_seen BIGINT NOT NULL, " +
-                            "total_seconds BIGINT NOT NULL DEFAULT 0, sessions INT NOT NULL DEFAULT 0, " +
-                            "PRIMARY KEY (player_id, server), " +
-                            "FOREIGN KEY (player_id) REFERENCES " + tables.player() + "(id))");
-        }
+    private void createTables(Connection conn) throws SQLException {
+        // Must exist before the FK-bearing tables below reference it.
+        executeUpdate(conn,
+                "CREATE TABLE IF NOT EXISTS " + tables.player() + " (" +
+                        "id INT AUTO_INCREMENT PRIMARY KEY, uuid VARCHAR(36) NOT NULL UNIQUE, " +
+                        "username VARCHAR_IGNORECASE(32))");
+        executeUpdate(conn,
+                "CREATE INDEX IF NOT EXISTS idx_" + tables.player() + "_username ON " + tables.player() + " (username)");
+        executeUpdate(conn,
+                "CREATE TABLE IF NOT EXISTS " + tables.scales() + " (" +
+                        "player_id INT PRIMARY KEY, scale DOUBLE NOT NULL, " +
+                        "valid BOOLEAN NOT NULL DEFAULT TRUE, " +
+                        "FOREIGN KEY (player_id) REFERENCES " + tables.player() + "(id))");
+        executeUpdate(conn,
+                "CREATE TABLE IF NOT EXISTS " + tables.genders() + " (" +
+                        "player_id INT PRIMARY KEY, gender_key VARCHAR(32) NOT NULL DEFAULT 'male', " +
+                        "valid BOOLEAN NOT NULL DEFAULT TRUE, " +
+                        "FOREIGN KEY (player_id) REFERENCES " + tables.player() + "(id))");
+        executeUpdate(conn,
+                "CREATE TABLE IF NOT EXISTS " + tables.growthTime() + " (" +
+                        "player_id INT PRIMARY KEY, growth_seconds BIGINT NOT NULL, " +
+                        "valid BOOLEAN NOT NULL DEFAULT TRUE, " +
+                        "FOREIGN KEY (player_id) REFERENCES " + tables.player() + "(id))");
+        executeUpdate(conn,
+                "CREATE TABLE IF NOT EXISTS " + tables.schemaVersion() + " (id INT PRIMARY KEY, version VARCHAR(32) NOT NULL)");
+        executeUpdate(conn,
+                "CREATE TABLE IF NOT EXISTS " + tables.playtime() + " (" +
+                        "player_id INT NOT NULL, server VARCHAR(64) NOT NULL DEFAULT '', " +
+                        "first_seen BIGINT NOT NULL, last_seen BIGINT NOT NULL, " +
+                        "total_seconds BIGINT NOT NULL DEFAULT 0, sessions INT NOT NULL DEFAULT 0, " +
+                        "PRIMARY KEY (player_id, server), " +
+                        "FOREIGN KEY (player_id) REFERENCES " + tables.player() + "(id))");
     }
 
     private static void executeUpdate(Connection conn, String sql) throws SQLException {
@@ -149,24 +175,11 @@ public final class H2Storage implements Storage {
         }
     }
 
-    /** Get-or-creates {@code uuid}'s player row - see {@code AbstractSqlStorage}'s twin for why every write needs this first. H2's {@code MERGE INTO ... KEY(uuid)} only ever touches the columns listed, so omitting {@code username} here leaves an already-set value untouched on conflict (see {@link #recordJoin}'s javadoc for the same "listed columns always replaced, others preserved" rule). */
     private void ensurePlayerRow(Connection conn, UUID uuid) throws SQLException {
         try (PreparedStatement stmt = conn.prepareStatement(
                 "MERGE INTO " + tables.player() + " (uuid) KEY(uuid) VALUES (?)")) {
             stmt.setString(1, uuid.toString());
             stmt.executeUpdate();
-        }
-    }
-
-    /**
-     * Runs any pending schema migrations via {@link SchemaVersionStore} - see
-     * that class for the shared read/compare/migrate/write orchestration
-     * (identical here and in {@code AbstractSqlStorage}; only
-     * {@link #upsertSchemaVersionSql} actually differs between dialects).
-     */
-    private void migrateSchemaIfNeeded() throws SQLException {
-        try (Connection conn = dataSource.getConnection()) {
-            SchemaVersionStore.migrateIfNeeded(conn, StorageType.H2, tables, upsertSchemaVersionSql, pluginVersion, logger, "H2");
         }
     }
 
@@ -187,6 +200,7 @@ public final class H2Storage implements Storage {
 
     @Override
     public boolean setCustomScale(UUID uuid, double scale) {
+        if (!Double.isFinite(scale)) return false;
         try (Connection conn = dataSource.getConnection()) {
             ensurePlayerRow(conn, uuid);
             try (PreparedStatement stmt = conn.prepareStatement(
@@ -224,6 +238,7 @@ public final class H2Storage implements Storage {
 
     @Override
     public boolean setGenderKey(UUID uuid, String genderKey) {
+        if (genderKey == null || genderKey.isBlank()) return false;
         try (Connection conn = dataSource.getConnection()) {
             ensurePlayerRow(conn, uuid);
             try (PreparedStatement stmt = conn.prepareStatement(
@@ -283,77 +298,140 @@ public final class H2Storage implements Storage {
                 logger, "H2", "getPlayTime");
     }
 
-    /**
-     * H2's {@code MERGE INTO ... KEY(uuid)} always replaces every listed column
-     * unconditionally - unlike MySQL/MariaDB's partial {@code ON DUPLICATE KEY
-     * UPDATE}, it can't express "preserve first_seen/total_seconds on conflict"
-     * in one statement. So this reads the existing row first (if any) and
-     * carries its first_seen/total_seconds/sessions forward into the MERGE,
-     * the same get-or-create shape {@code GrowthTimeAssigner.loadInto} already
-     * uses at the Java level instead of the SQL level.
-     */
     @Override
     public boolean recordJoin(UUID uuid, String server, long nowEpochSeconds) {
         try (Connection conn = dataSource.getConnection()) {
-            ensurePlayerRow(conn, uuid);
-            PlayTime existing = selectPlayTime(conn, uuid, server);
+            boolean originalAutoCommit = conn.getAutoCommit();
+            conn.setAutoCommit(false);
+            try {
+                ensurePlayerRow(conn, uuid);
+                PlayTime existing = selectPlayTimeForUpdate(conn, uuid, server);
 
-            long firstSeen = existing != null ? existing.first() : nowEpochSeconds;
-            long totalSeconds = existing != null ? existing.total() : 0L;
-            int sessions = existing != null ? existing.sessions() + 1 : 1;
+                long firstSeen = existing != null ? existing.first() : nowEpochSeconds;
+                long lastSeen = existing != null ? Math.max(existing.last(), nowEpochSeconds) : nowEpochSeconds;
+                long totalSeconds = existing != null ? existing.total() : 0L;
+                int sessions = existing != null ? existing.sessions() + 1 : 1;
 
-            mergePlayTime(conn, uuid, server, firstSeen, nowEpochSeconds, totalSeconds, sessions);
-            return true;
+                mergePlayTime(conn, uuid, server, firstSeen, lastSeen, totalSeconds, sessions);
+                conn.commit();
+                return true;
+            } catch (SQLException e) {
+                try { conn.rollback(); } catch (SQLException rb) { e.addSuppressed(rb); }
+                throw e;
+            } finally {
+                try { conn.setAutoCommit(originalAutoCommit); } catch (SQLException ignored) {}
+            }
         } catch (SQLException e) {
             PluginLog.error(logger, "H2 recordJoin", e);
             return false;
         }
     }
 
-    /**
-     * The {@code AND last_seen <= ?} guard closes a race against a fast quit-then-rejoin - see {@code
-     * AbstractSqlStorage}'s twin for the full interleaving this prevents (an independently-dispatched
-     * rejoin's {@code recordJoin} landing before this checkpoint's own write, which would otherwise clobber
-     * {@code last_seen} back down to the stale quit-time value).
-     */
     @Override
-    public boolean checkpointPlayTime(UUID uuid, String server, long totalSeconds, long nowEpochSeconds) {
+    public boolean checkpointPlayTime(UUID uuid, String server, long deltaSeconds, long nowEpochSeconds) {
+        long safeDelta = Math.max(0L, deltaSeconds);
         return SqlOps.update(dataSource,
-                "UPDATE " + tables.playtime() + " SET last_seen = ?, total_seconds = ? " +
-                        "WHERE player_id = (SELECT id FROM " + tables.player() + " WHERE uuid = ?) AND server = ? AND last_seen <= ?",
+                "UPDATE " + tables.playtime() + " SET total_seconds = total_seconds + ?, last_seen = GREATEST(last_seen, ?) " +
+                        "WHERE player_id = (SELECT id FROM " + tables.player() + " WHERE uuid = ?) AND server = ?",
                 stmt -> {
-                    stmt.setLong(1, nowEpochSeconds);
-                    stmt.setLong(2, totalSeconds);
+                    stmt.setLong(1, safeDelta);
+                    stmt.setLong(2, nowEpochSeconds);
                     stmt.setString(3, uuid.toString());
                     stmt.setString(4, server);
-                    stmt.setLong(5, nowEpochSeconds);
                 },
                 logger, "H2", "checkpointPlayTime");
     }
 
-    /** Same read-then-carry-forward shape as {@link #recordJoin} - H2's {@code MERGE INTO} can't express "add to the existing total" in one statement either. */
     @Override
     public boolean addPlayTime(UUID uuid, String server, long secondsToAdd, long nowEpochSeconds) {
+        if (secondsToAdd <= 0) return false;
         try (Connection conn = dataSource.getConnection()) {
-            ensurePlayerRow(conn, uuid);
-            PlayTime existing = selectPlayTime(conn, uuid, server);
+            boolean originalAutoCommit = conn.getAutoCommit();
+            conn.setAutoCommit(false);
+            try {
+                ensurePlayerRow(conn, uuid);
+                PlayTime existing = selectPlayTimeForUpdate(conn, uuid, server);
 
-            long firstSeen = existing != null ? existing.first() : nowEpochSeconds;
-            long totalSeconds = (existing != null ? existing.total() : 0L) + secondsToAdd;
-            int sessions = existing != null ? existing.sessions() : 0;
+                long firstSeen = existing != null ? existing.first() : nowEpochSeconds;
+                long lastSeen = existing != null ? Math.max(existing.last(), nowEpochSeconds) : nowEpochSeconds;
+                long totalSeconds = (existing != null ? existing.total() : 0L) + secondsToAdd;
+                int sessions = existing != null ? existing.sessions() : 0;
 
-            mergePlayTime(conn, uuid, server, firstSeen, nowEpochSeconds, totalSeconds, sessions);
-            return true;
+                mergePlayTime(conn, uuid, server, firstSeen, lastSeen, totalSeconds, sessions);
+                conn.commit();
+                return true;
+            } catch (SQLException e) {
+                try { conn.rollback(); } catch (SQLException rb) { e.addSuppressed(rb); }
+                throw e;
+            } finally {
+                try { conn.setAutoCommit(originalAutoCommit); } catch (SQLException ignored) {}
+            }
         } catch (SQLException e) {
             PluginLog.error(logger, "H2 addPlayTime", e);
             return false;
         }
     }
 
-    private PlayTime selectPlayTime(Connection conn, UUID uuid, String server) throws SQLException {
+    @Override
+    public int addPlayTimeBatch(Map<UUID, Long> secondsByUuid, Map<UUID, String> namesByUuid,
+                                String server, long nowEpochSeconds) {
+        if (secondsByUuid.isEmpty()) return 0;
+        int persisted = 0;
+        try (Connection conn = dataSource.getConnection()) {
+            boolean originalAutoCommit = conn.getAutoCommit();
+            conn.setAutoCommit(false);
+            try (PreparedStatement ensurePlayer = conn.prepareStatement(
+                    "MERGE INTO " + tables.player() + " (uuid) KEY(uuid) VALUES (?)");
+                 PreparedStatement backfillName = conn.prepareStatement(
+                         "UPDATE " + tables.player() + " SET username = ? WHERE uuid = ? AND username IS NULL")) {
+                int chunk = 0;
+                for (Map.Entry<UUID, Long> entry : secondsByUuid.entrySet()) {
+                    long sec = entry.getValue();
+                    if (sec <= 0) continue;
+                    UUID uuid = entry.getKey();
+                    ensurePlayer.setString(1, uuid.toString());
+                    ensurePlayer.executeUpdate();
+
+                    String name = sanitizeUsername(namesByUuid != null ? namesByUuid.get(uuid) : null);
+                    if (name != null) {
+                        backfillName.setString(1, name);
+                        backfillName.setString(2, uuid.toString());
+                        backfillName.executeUpdate();
+                    }
+
+                    PlayTime existing = selectPlayTimeForUpdate(conn, uuid, server);
+                    long firstSeen = existing != null ? existing.first() : nowEpochSeconds;
+                    long lastSeen = existing != null ? Math.max(existing.last(), nowEpochSeconds) : nowEpochSeconds;
+                    long totalSeconds = (existing != null ? existing.total() : 0L) + sec;
+                    int sessions = existing != null ? existing.sessions() : 0;
+                    mergePlayTime(conn, uuid, server, firstSeen, lastSeen, totalSeconds, sessions);
+
+                    persisted++;
+                    chunk++;
+                    if (chunk >= 250) {
+                        conn.commit();
+                        chunk = 0;
+                    }
+                }
+                if (chunk > 0) conn.commit();
+            } catch (SQLException e) {
+                try { conn.rollback(); } catch (SQLException rb) { e.addSuppressed(rb); }
+                PluginLog.error(logger, "H2 addPlayTimeBatch", e);
+                return 0;
+            } finally {
+                try { conn.setAutoCommit(originalAutoCommit); } catch (SQLException ignored) {}
+            }
+        } catch (SQLException e) {
+            PluginLog.error(logger, "H2 addPlayTimeBatch", e);
+            return 0;
+        }
+        return persisted;
+    }
+
+    private PlayTime selectPlayTimeForUpdate(Connection conn, UUID uuid, String server) throws SQLException {
         try (PreparedStatement select = conn.prepareStatement(
                 "SELECT pt.first_seen, pt.last_seen, pt.total_seconds, pt.sessions FROM " + tables.playtime() + " pt " +
-                        "JOIN " + tables.player() + " p ON pt.player_id = p.id WHERE p.uuid = ? AND pt.server = ?")) {
+                        "JOIN " + tables.player() + " p ON pt.player_id = p.id WHERE p.uuid = ? AND pt.server = ? FOR UPDATE")) {
             select.setString(1, uuid.toString());
             select.setString(2, server);
             try (ResultSet rs = select.executeQuery()) {
@@ -365,7 +443,7 @@ public final class H2Storage implements Storage {
     }
 
     private void mergePlayTime(Connection conn, UUID uuid, String server, long firstSeen, long lastSeen,
-                                long totalSeconds, int sessions) throws SQLException {
+                               long totalSeconds, int sessions) throws SQLException {
         try (PreparedStatement merge = conn.prepareStatement(
                 "MERGE INTO " + tables.playtime() + " (player_id, server, first_seen, last_seen, total_seconds, sessions) KEY(player_id, server) " +
                         "VALUES ((SELECT id FROM " + tables.player() + " WHERE uuid = ?), ?, ?, ?, ?, ?)")) {
@@ -379,23 +457,34 @@ public final class H2Storage implements Storage {
         }
     }
 
-    /** {@code username} is VARCHAR_IGNORECASE (0.2.11 migration), so {@code =} is case-insensitive and indexed. See {@code AbstractSqlStorage}'s twin for why any other row currently claiming {@code username} gets cleared first - a Mojang rename otherwise leaves a stale second claim on it forever, ambiguous for {@link #findUuidByUsername}. */
     @Override
     public boolean upsertUsername(UUID uuid, String username) {
+        String safeName = sanitizeUsername(username);
+        if (safeName == null) return false;
         try (Connection conn = dataSource.getConnection()) {
-            try (PreparedStatement clearStale = conn.prepareStatement(
-                    "UPDATE " + tables.player() + " SET username = NULL WHERE username = ? AND uuid <> ?")) {
-                clearStale.setString(1, username);
-                clearStale.setString(2, uuid.toString());
-                clearStale.executeUpdate();
+            boolean originalAutoCommit = conn.getAutoCommit();
+            conn.setAutoCommit(false);
+            try {
+                try (PreparedStatement clearStale = conn.prepareStatement(
+                        "UPDATE " + tables.player() + " SET username = NULL WHERE username = ? AND uuid <> ?")) {
+                    clearStale.setString(1, safeName);
+                    clearStale.setString(2, uuid.toString());
+                    clearStale.executeUpdate();
+                }
+                try (PreparedStatement merge = conn.prepareStatement(
+                        "MERGE INTO " + tables.player() + " (uuid, username) KEY(uuid) VALUES (?, ?)")) {
+                    merge.setString(1, uuid.toString());
+                    merge.setString(2, safeName);
+                    merge.executeUpdate();
+                }
+                conn.commit();
+                return true;
+            } catch (SQLException e) {
+                try { conn.rollback(); } catch (SQLException rb) { e.addSuppressed(rb); }
+                throw e;
+            } finally {
+                try { conn.setAutoCommit(originalAutoCommit); } catch (SQLException ignored) {}
             }
-            try (PreparedStatement merge = conn.prepareStatement(
-                    "MERGE INTO " + tables.player() + " (uuid, username) KEY(uuid) VALUES (?, ?)")) {
-                merge.setString(1, uuid.toString());
-                merge.setString(2, username);
-                merge.executeUpdate();
-            }
-            return true;
         } catch (SQLException e) {
             PluginLog.error(logger, "H2 upsertUsername", e);
             return false;
@@ -413,10 +502,27 @@ public final class H2Storage implements Storage {
 
     @Override
     public UUID findUuidByUsername(String username) {
+        String safeName = sanitizeUsername(username);
+        if (safeName == null) return null;
         return SqlOps.query(dataSource,
                 "SELECT uuid FROM " + tables.player() + " WHERE username = ?",
-                stmt -> stmt.setString(1, username),
-                rs -> UUID.fromString(rs.getString("uuid")), null,
+                stmt -> stmt.setString(1, safeName),
+                rs -> parseUuidOrNull(rs.getString("uuid")), null,
                 logger, "H2", "findUuidByUsername");
+    }
+
+    private UUID parseUuidOrNull(String raw) {
+        if (raw == null) return null;
+        try {
+            return UUID.fromString(raw);
+        } catch (IllegalArgumentException e) {
+            PluginLog.warn(logger, "H2 malformed UUID '" + raw + "'", e);
+            return null;
+        }
+    }
+
+    private static String sanitizeUsername(String username) {
+        if (username == null || username.isBlank()) return null;
+        return username.length() <= MAX_USERNAME_LENGTH ? username : username.substring(0, MAX_USERNAME_LENGTH);
     }
 }

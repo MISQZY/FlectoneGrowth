@@ -54,20 +54,17 @@ dependencies {
     // 5.x release at all) - conflicts with the 5.2.0 this project already
     // depends on via core, the same reasoning LegacyText's own class
     // javadoc documents for why it hand-rolls this conversion instead.
-    implementation("net.kyori:adventure-api:${project.findProperty("adventureVersion")}")
-    implementation("net.kyori:adventure-text-minimessage:${project.findProperty("adventureVersion")}")
+    implementation("net.kyori:adventure-text-serializer-gson:${project.findProperty("adventureVersion")}")
 
-    implementation("com.google.inject:guice:${project.findProperty("guiceVersion")}")
-    implementation("org.yaml:snakeyaml:${project.findProperty("snakeyamlVersion")}")
-    implementation("com.zaxxer:HikariCP:${project.findProperty("hikariVersion")}")
-    // HikariCP (and the MySQL/MariaDB drivers, if they detect it) log through slf4j-api. Without a
-    // provider slf4j prints a "No SLF4J providers were found" banner to stderr and Hikari's pool
-    // start/stop chatter would go wherever the server's slf4j points. Bundle the no-op binding (same
-    // 1.7.x line as the slf4j-api Hikari 6.x pulls in) and relocate both, so this stays fully private.
-    // Real storage failures are reported by PluginLog, not by Hikari.
-    implementation("org.slf4j:slf4j-nop:1.7.36")
+    // HikariCP 6.3.x pulls slf4j-api 2.0.x (ServiceLoader-based SLF4JServiceProvider).
+    // Bundle the matching 2.0.x no-op provider and mergeServiceFiles() below so slf4j
+    // stays silent and fully private under the relocated package.
+    implementation("org.slf4j:slf4j-nop:2.0.17")
     implementation("com.h2database:h2:${project.findProperty("h2Version")}")
-    implementation("com.mysql:mysql-connector-j:${project.findProperty("mysqlVersion")}")
+    implementation("com.mysql:mysql-connector-j:${project.findProperty("mysqlVersion")}") {
+        // Unused X DevAPI protobuf dependency (~1.7 MB).
+        exclude(group = "com.google.protobuf", module = "protobuf-java")
+    }
     implementation("org.mariadb.jdbc:mariadb-java-client:${project.findProperty("mariadbVersion")}")
 }
 
@@ -79,7 +76,14 @@ tasks.named<com.github.jengelman.gradle.plugins.shadow.tasks.ShadowJar>("shadowJ
     // that's still easy to mistake for a second real build artifact.
     archiveClassifier.set("premerge")
     destinationDirectory.set(layout.buildDirectory.dir("intermediates/shadow"))
+    mergeServiceFiles()
     relocate("com.google.inject", "org.misqzy.flectonegrowth.bukkit.libs.guice")
+    relocate("com.google.common", "org.misqzy.flectonegrowth.bukkit.libs.guava.common")
+    relocate("com.google.thirdparty", "org.misqzy.flectonegrowth.bukkit.libs.guava.thirdparty")
+    relocate("jakarta.inject", "org.misqzy.flectonegrowth.bukkit.libs.jakarta.inject")
+    relocate("javax.inject", "org.misqzy.flectonegrowth.bukkit.libs.javax.inject")
+    relocate("org.aopalliance", "org.misqzy.flectonegrowth.bukkit.libs.aopalliance")
+    relocate("io.leangen.geantyref", "org.misqzy.flectonegrowth.bukkit.libs.geantyref")
     relocate("com.zaxxer.hikari", "org.misqzy.flectonegrowth.bukkit.libs.hikari")
     relocate("org.slf4j", "org.misqzy.flectonegrowth.bukkit.libs.slf4j")
     relocate("org.yaml.snakeyaml", "org.misqzy.flectonegrowth.bukkit.libs.snakeyaml")
@@ -87,13 +91,6 @@ tasks.named<com.github.jengelman.gradle.plugins.shadow.tasks.ShadowJar>("shadowJ
     relocate("net.kyori", "org.misqzy.flectonegrowth.bukkit.libs.kyori")
     // Never bundle (or relocate) FlectonePulse's API - the real plugin supplies it.
     exclude("net/flectone/**")
-    //
-    // minimize() is deliberately NOT used: it depends on org.vafer:jdependency,
-    // which bundles an ASM version that cannot parse Java 25 class files
-    // ("Unsupported class file major version 69") - a real failure hit
-    // against this project's Java-25 toolchain, not a hypothetical. It only
-    // trims shaded-jar size, not correctness, so it's dropped until that
-    // tooling catches up.
 }
 
 // The plain `jar` task's own output would otherwise collide with pluginJar's

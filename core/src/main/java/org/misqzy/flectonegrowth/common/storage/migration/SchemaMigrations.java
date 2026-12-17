@@ -71,12 +71,25 @@ public final class SchemaMigrations {
 
                 @Override public List<String> statements(StorageType dialect, TableNames tables) {
                     String playtimeTable = tables.playtime();
+                    // Ensure legacy playtime table exists for very old pre-playtime 0.1.x upgrades.
+                    String ensureLegacyPlaytime = switch (dialect) {
+                        case H2 -> "CREATE TABLE IF NOT EXISTS " + playtimeTable + " (" +
+                                "uuid VARCHAR(36) PRIMARY KEY, first_seen BIGINT NOT NULL, last_seen BIGINT NOT NULL, " +
+                                "total_seconds BIGINT NOT NULL DEFAULT 0, sessions INT NOT NULL DEFAULT 0)";
+                        case MYSQL, MARIADB -> "CREATE TABLE IF NOT EXISTS " + playtimeTable + " (" +
+                                "uuid VARCHAR(36) PRIMARY KEY, first_seen BIGINT NOT NULL, last_seen BIGINT NOT NULL, " +
+                                "total_seconds BIGINT NOT NULL DEFAULT 0, sessions INT NOT NULL DEFAULT 0) " +
+                                "ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci";
+                        case YAML -> "";
+                    };
                     return switch (dialect) {
                         case H2 -> List.of(
+                                ensureLegacyPlaytime,
                                 "ALTER TABLE " + playtimeTable + " ADD COLUMN server VARCHAR(64) NOT NULL DEFAULT ''",
                                 "ALTER TABLE " + playtimeTable + " DROP PRIMARY KEY",
                                 "ALTER TABLE " + playtimeTable + " ADD PRIMARY KEY (uuid, server)");
                         case MYSQL, MARIADB -> List.of(
+                                ensureLegacyPlaytime,
                                 "ALTER TABLE " + playtimeTable + " ADD COLUMN server VARCHAR(64) NOT NULL DEFAULT ''",
                                 "ALTER TABLE " + playtimeTable + " DROP PRIMARY KEY, ADD PRIMARY KEY (uuid, server)");
                         case YAML -> List.of(); // no SQL schema to migrate
@@ -136,14 +149,29 @@ public final class SchemaMigrations {
                         // updated_at (scales/genders/growth_time only - playtime never had it) is dropped
                         // in the same step: nothing ever read it (write-only column), and this step already
                         // rewrites these three tables' shape, so there's no reason to wait for a separate one.
-                        case H2, MYSQL, MARIADB -> concat(setup,
-                                swapUuidForPlayerId(scalesTable, playerTable, "player_id", h2),
+                        case H2 -> concat(setup,
+                                swapUuidForPlayerId(scalesTable, playerTable, "player_id", true),
                                 dropUpdatedAt(scalesTable),
-                                swapUuidForPlayerId(gendersTable, playerTable, "player_id", h2),
+                                swapUuidForPlayerId(gendersTable, playerTable, "player_id", true),
                                 dropUpdatedAt(gendersTable),
-                                swapUuidForPlayerId(growthTimeTable, playerTable, "player_id", h2),
+                                swapUuidForPlayerId(growthTimeTable, playerTable, "player_id", true),
                                 dropUpdatedAt(growthTimeTable),
-                                swapUuidForPlayerId(playtimeTable, playerTable, "player_id, server", h2));
+                                swapUuidForPlayerId(playtimeTable, playerTable, "player_id, server", true));
+                        case MYSQL, MARIADB -> concat(
+                                // Normalise legacy table collations first so UNION/WHERE joins against utf8mb4_unicode_ci player table never hit ERROR 1267.
+                                List.of(
+                                        "ALTER TABLE " + scalesTable + " CONVERT TO CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci",
+                                        "ALTER TABLE " + gendersTable + " CONVERT TO CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci",
+                                        "ALTER TABLE " + growthTimeTable + " CONVERT TO CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci",
+                                        "ALTER TABLE " + playtimeTable + " CONVERT TO CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci"),
+                                setup,
+                                swapUuidForPlayerId(scalesTable, playerTable, "player_id", false),
+                                dropUpdatedAt(scalesTable),
+                                swapUuidForPlayerId(gendersTable, playerTable, "player_id", false),
+                                dropUpdatedAt(gendersTable),
+                                swapUuidForPlayerId(growthTimeTable, playerTable, "player_id", false),
+                                dropUpdatedAt(growthTimeTable),
+                                swapUuidForPlayerId(playtimeTable, playerTable, "player_id, server", false));
                         case YAML -> List.of(); // no SQL schema to migrate - see YamlStorage's own "players" section
                     };
                 }
@@ -202,6 +230,25 @@ public final class SchemaMigrations {
                                         "CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci NULL",
                                 "CREATE INDEX idx_player_username ON " + playerTable + " (username)");
                         case YAML -> List.of(); // no SQL schema to migrate
+                    };
+                }
+            },
+            /*
+             * Widens username from 16 to 32 characters so Geyser/Floodgate Bedrock players
+             * (prefixed gamertags can exceed 16 chars) don't hit SQL data-truncation errors on join.
+             */
+            new SchemaMigration() {
+                @Override public String targetVersion() { return "0.3.0"; }
+
+                @Override public List<String> statements(StorageType dialect, TableNames tables) {
+                    String playerTable = tables.player();
+                    return switch (dialect) {
+                        case H2 -> List.of(
+                                "ALTER TABLE " + playerTable + " ALTER COLUMN username VARCHAR_IGNORECASE(32)");
+                        case MYSQL, MARIADB -> List.of(
+                                "ALTER TABLE " + playerTable + " MODIFY COLUMN username VARCHAR(32) " +
+                                        "CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci NULL");
+                        case YAML -> List.of();
                     };
                 }
             }

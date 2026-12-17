@@ -9,7 +9,7 @@ dependencies {
     api("net.kyori:adventure-text-minimessage:${project.findProperty("adventureVersion")}")
     api("org.yaml:snakeyaml:${project.findProperty("snakeyamlVersion")}")
 
-    implementation("com.zaxxer:HikariCP:${project.findProperty("hikariVersion")}")
+    api("com.zaxxer:HikariCP:${project.findProperty("hikariVersion")}")
     compileOnly("com.h2database:h2:${project.findProperty("h2Version")}")
     compileOnly("com.mysql:mysql-connector-j:${project.findProperty("mysqlVersion")}")
     compileOnly("org.mariadb.jdbc:mariadb-java-client:${project.findProperty("mariadbVersion")}")

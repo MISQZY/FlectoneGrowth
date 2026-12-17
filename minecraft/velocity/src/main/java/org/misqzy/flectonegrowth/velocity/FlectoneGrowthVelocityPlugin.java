@@ -44,12 +44,17 @@ public final class FlectoneGrowthVelocityPlugin {
     @Subscribe
     public void onPluginMessage(PluginMessageEvent event) {
         if (!event.getIdentifier().equals(CHANNEL)) return;
-        if (!(event.getSource() instanceof ServerConnection source)) return;
 
-        // Consume it here rather than letting Velocity's default forwarding
-        // send it onward to the client connection that carried it - the
-        // recipients are sibling backend servers, never the player.
+        // ALWAYS consume every packet on this internal channel BEFORE inspecting
+        // the source: Velocity's default ForwardResult is forward(), so returning
+        // early for a client-originated packet would let a modded client spoof
+        // SyncMessages straight into the backend server.
         event.setResult(PluginMessageEvent.ForwardResult.handled());
+
+        if (!(event.getSource() instanceof ServerConnection source)) {
+            logger.debug("Dropped non-server plugin message on {} from {}", CHANNEL.getId(), event.getSource());
+            return;
+        }
 
         RegisteredServer sourceServer = source.getServer();
         byte[] data = event.getData();

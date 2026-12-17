@@ -60,9 +60,11 @@ subprojects {
     // that needs it, from the same property, so there is exactly one place
     // (`gradle.properties`) anyone ever edits the version.
     val buildVersionPackages = mapOf(
+        "core" to "org.misqzy.flectonegrowth.common",
         "bukkit" to "org.misqzy.flectonegrowth.bukkit",
         "velocity" to "org.misqzy.flectonegrowth.velocity",
     )
+    val distributablePlatforms = setOf("bukkit", "velocity")
     buildVersionPackages[project.name]?.let { packageName ->
         val outputDir = layout.buildDirectory.dir("generated/sources/buildVersion/java/main")
         val generateBuildVersion = tasks.register("generateBuildVersion") {
@@ -94,7 +96,7 @@ subprojects {
     // jar someone drops into a plugins/ folder alongside a dozen others.
     // Reuses buildVersionPackages' keys since it's the same "which projects
     // are actual distributable platform plugins" set.
-    if (buildVersionPackages.containsKey(project.name)) {
+    if (distributablePlatforms.contains(project.name)) {
         extensions.configure<BasePluginExtension> {
             archivesName.set("FlectoneGrowth-${project.name.replaceFirstChar(Char::uppercase)}")
         }

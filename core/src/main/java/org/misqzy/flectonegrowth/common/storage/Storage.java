@@ -4,6 +4,7 @@ import org.misqzy.flectonegrowth.common.platform.Scheduler;
 import org.misqzy.flectonegrowth.common.domain.PlayTime;
 import org.misqzy.flectonegrowth.common.domain.StoredPlayerData;
 
+import java.util.Map;
 import java.util.UUID;
 
 /**
@@ -46,17 +47,43 @@ public interface Storage {
     PlayTime getPlayTime(UUID uuid, String server);
     /** Creates the row on a brand new player (first=last=now, total=0, sessions=1); otherwise bumps last/sessions only, leaving first/total untouched. */
     boolean recordJoin(UUID uuid, String server, long nowEpochSeconds);
-    /** Persists an updated running total and resets the checkpoint - used at quit. */
-    boolean checkpointPlayTime(UUID uuid, String server, long totalSeconds, long nowEpochSeconds);
+    /**
+     * Atomically adds {@code deltaSeconds} (clamped {@code >= 0}) to the
+     * player's persisted playtime and advances {@code last_seen} via
+     * {@code GREATEST(last_seen, nowEpochSeconds)}. Delta-based so concurrent
+     * server switches or playtime migrations can never clobber each other.
+     */
+    boolean checkpointPlayTime(UUID uuid, String server, long deltaSeconds, long nowEpochSeconds);
     /**
      * Adds {@code secondsToAdd} on top of any existing {@code total_seconds}
-     * (creating the row if absent: first=last=now, sessions=0), unlike
-     * {@link #checkpointPlayTime}'s absolute overwrite - used by playtime
-     * migration/import tooling (e.g. seeding this tracking from a platform's
-     * own built-in playtime statistic) that must never clobber a total
-     * that's already being tracked.
+     * (creating the row if absent: first=last=now, sessions=0) - used by playtime
+     * migration/import tooling.
      */
     boolean addPlayTime(UUID uuid, String server, long secondsToAdd, long nowEpochSeconds);
+
+    /**
+     * Bulk variant of {@link #addPlayTime} used by migration commands. Optionally
+     * backfills {@code username} (when non-null) for newly created player rows
+     * without overwriting existing usernames.
+     *
+     * @return number of entries successfully persisted
+     */
+    default int addPlayTimeBatch(Map<UUID, Long> secondsByUuid, Map<UUID, String> namesByUuid,
+                                 String server, long nowEpochSeconds) {
+        int persisted = 0;
+        for (Map.Entry<UUID, Long> entry : secondsByUuid.entrySet()) {
+            long sec = entry.getValue();
+            if (sec <= 0) continue;
+            if (addPlayTime(entry.getKey(), server, sec, nowEpochSeconds)) {
+                persisted++;
+                String name = namesByUuid != null ? namesByUuid.get(entry.getKey()) : null;
+                if (name != null && !name.isBlank() && getUsername(entry.getKey()) == null) {
+                    upsertUsername(entry.getKey(), name);
+                }
+            }
+        }
+        return persisted;
+    }
 
     /**
      * Scale, gender, growth time and the {@code server} playtime bucket in one

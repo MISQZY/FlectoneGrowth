@@ -49,6 +49,9 @@ public final class SchemaVersionStore {
 
         for (SchemaMigration step : SchemaMigrations.pending(current, pluginVersion)) {
             SchemaMigrationRunner.run(conn, step.statements(dialect, tables));
+            // Stamp each step immediately after it succeeds so a failure in a later step
+            // (especially on MySQL/MariaDB where DDL auto-commits) never re-runs already-applied DDL.
+            writeVersion(conn, upsertSql, step.targetVersion());
         }
         writeVersion(conn, upsertSql, pluginVersion);
         logger.info(storageName + ": schema migrated " + current + " -> " + pluginVersion);

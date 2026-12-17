@@ -12,8 +12,7 @@ public final class MySQLStorage extends AbstractSqlStorage {
 
     @Override
     protected String buildJdbcUrl(SqlConnectionSettings settings) {
-        String params = settings.params().isBlank() ? DEFAULT_PARAMS : settings.params();
-        return "jdbc:mysql://" + settings.host() + ":" + settings.port() + "/" + settings.database() + "?" + params;
+        return buildSanitizedJdbcUrl("jdbc:mysql://", settings, DEFAULT_PARAMS);
     }
 
     @Override protected String driverClassName() { return "com.mysql.cj.jdbc.Driver"; }
