@@ -10,6 +10,7 @@ import net.kyori.adventure.text.format.Style;
 import net.kyori.adventure.text.format.TextColor;
 import net.kyori.adventure.text.format.TextDecoration;
 import net.kyori.adventure.text.serializer.gson.GsonComponentSerializer;
+import net.kyori.adventure.text.serializer.json.JSONOptions;
 import net.md_5.bungee.api.ChatColor;
 import net.md_5.bungee.api.chat.BaseComponent;
 import net.md_5.bungee.api.chat.TextComponent;
@@ -104,6 +105,20 @@ public final class LegacyText {
      * serialization. Package prefix is assembled dynamically so Shadow's
      * string relocator never rewrites the server-side class names.
      */
+    /**
+     * Adventure 5.2.0's default {@code GsonComponentSerializer.gson()} emits MC 1.21.5+ snake_case
+     * {@code click_event}/{@code hover_event} keys only, which Paper 1.20.5-1.21.4 (Adventure 4.16-4.19)
+     * silently drops. {@link JSONOptions#compatibility()} emits both camelCase and snake_case keys so
+     * interactive messages survive on every Paper version from 1.20.5 through 26.2.
+     */
+    private static final GsonComponentSerializer COMPAT_GSON = GsonComponentSerializer.builder()
+            .options(JSONOptions.compatibility())
+            .build();
+
+    static String serializeForPaper(Component component) {
+        return COMPAT_GSON.serialize(component);
+    }
+
     private static final class PaperBridge {
         private final Class<?> audienceClass;
         private final Object serverGsonSerializer;
@@ -140,7 +155,7 @@ public final class LegacyText {
         boolean trySend(CommandSender sender, Component component) {
             if (!audienceClass.isInstance(sender)) return false;
             try {
-                String json = GsonComponentSerializer.gson().serialize(component);
+                String json = serializeForPaper(component);
                 Object serverComponent = deserialize.invoke(serverGsonSerializer, json);
                 sendMessage.invoke(sender, serverComponent);
                 return true;
