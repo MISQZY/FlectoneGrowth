@@ -234,7 +234,6 @@ public final class FlectoneGrowthPlugin extends JavaPlugin {
         this.serverId = serverId;
 
         BukkitPlatform platform = new BukkitPlatform(this, scheduler, serverId);
-        BukkitModule bukkitModule = new BukkitModule(scheduler, messenger, this::findOnline);
 
         FlectonePulseHealthCheck.logSummary(this, integrationsConfig, serverId);
         // Permanent - FlectonePulse drops its own non-permanent listeners on every
@@ -244,7 +243,7 @@ public final class FlectoneGrowthPlugin extends JavaPlugin {
         // would double up event handling instead of just refreshing state).
         pulseLifecycleListener = FlectonePulseLifecycleListener.registerOnce(this, () -> this.integrationsConfig, () -> this.serverId);
 
-        return FlectoneGrowthCore.bootstrap(platform, bukkitModule,
+        return FlectoneGrowthCore.bootstrap(platform, messenger, this::findOnline,
                 new ConfigBundle(mainConfig, loadConfig("gender.yml"), loadAllMessages(), integrationsConfig,
                         () -> FlectonePulseColorResolver.resolveDefaultColors(integrationsConfig)));
     }

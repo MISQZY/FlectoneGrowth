@@ -3,8 +3,6 @@ plugins {
 }
 
 dependencies {
-    api("com.google.inject:guice:${project.findProperty("guiceVersion")}") { exclude(group = "com.google.guava", module = "guava") }
-    api("com.google.guava:guava:33.2.1-jre")
     api("net.kyori:adventure-api:${project.findProperty("adventureVersion")}")
     api("net.kyori:adventure-text-minimessage:${project.findProperty("adventureVersion")}")
     api("org.yaml:snakeyaml:${project.findProperty("snakeyamlVersion")}")

@@ -1,7 +1,5 @@
 package org.misqzy.flectonegrowth.common.service;
 
-import com.google.inject.Inject;
-import com.google.inject.Singleton;
 import org.misqzy.flectonegrowth.common.config.CoreConfig;
 import org.misqzy.flectonegrowth.common.domain.Gender;
 import org.misqzy.flectonegrowth.common.domain.GenderRegistry;
@@ -31,7 +29,6 @@ import java.util.function.DoubleConsumer;
  * Coordinates growth/gender/custom-scale state. Platform-independent: talks only
  * to {@link PlatformPlayer}, {@link Storage}, and {@link NetworkMessenger}.
  */
-@Singleton
 public final class GrowthEngine {
 
     /** Hard bounds matching Minecraft's {@code minecraft:scale} / {@code generic.scale} attribute. */
@@ -60,7 +57,6 @@ public final class GrowthEngine {
 
     private volatile EngineState state;
 
-    @Inject
     public GrowthEngine(Platform platform, ProfileCache profiles, UsernameCache usernames, NetworkMessenger messenger,
                          PlayerLookup playerLookup, CoreConfig config, Storage storage, GenderRegistry genderRegistry) {
         this.platform = platform;

@@ -1,35 +1,29 @@
 package org.misqzy.flectonegrowth.common.di;
 
-import com.google.inject.AbstractModule;
-import com.google.inject.Guice;
-import com.google.inject.Injector;
-import com.google.inject.Module;
-import lombok.Getter;
-import lombok.experimental.Accessors;
-import org.misqzy.flectonegrowth.common.platform.PlayerLookup;
-import org.misqzy.flectonegrowth.common.platform.Scheduler;
 import org.misqzy.flectonegrowth.common.config.ConfigBundle;
 import org.misqzy.flectonegrowth.common.config.CoreConfig;
 import org.misqzy.flectonegrowth.common.config.IntegrationsConfig;
 import org.misqzy.flectonegrowth.common.domain.Gender;
 import org.misqzy.flectonegrowth.common.domain.GenderRegistry;
+import org.misqzy.flectonegrowth.common.domain.ProfileCache;
+import org.misqzy.flectonegrowth.common.domain.UsernameCache;
 import org.misqzy.flectonegrowth.common.lang.Messages;
 import org.misqzy.flectonegrowth.common.network.NetworkMessenger;
 import org.misqzy.flectonegrowth.common.platform.Platform;
 import org.misqzy.flectonegrowth.common.platform.PlatformPlayer;
+import org.misqzy.flectonegrowth.common.platform.PlayerLookup;
+import org.misqzy.flectonegrowth.common.platform.Scheduler;
 import org.misqzy.flectonegrowth.common.service.GrowthEngine;
 import org.misqzy.flectonegrowth.common.storage.Storage;
 import org.misqzy.flectonegrowth.common.storage.StorageFactory;
-import org.misqzy.flectonegrowth.common.storage.StorageType;
 
 import java.util.logging.Logger;
 
 /**
- * Entry point every platform module boots through. Mirrors the role
- * FlectonePulse's per-platform {@code *Bootstrap} classes play: build the
- * platform-specific Guice module (Platform/Scheduler/NetworkMessenger/
- * PlayerLookup bindings), hand it here together with the loaded config, and
- * get back a ready {@link GrowthEngine}.
+ * Entry point every platform module boots through. Directly wires core's
+ * collaborators ({@link GrowthEngine}, {@link ProfileCache}, {@link UsernameCache})
+ * without a reflection-based DI container, keeping startup fast and the
+ * distributable JAR lean.
  */
 public final class FlectoneGrowthCore {
 
@@ -42,9 +36,7 @@ public final class FlectoneGrowthCore {
     ) {}
 
     private final Platform platform;
-    @Getter
-    @Accessors(fluent = true)
-    private Injector injector;
+    private GrowthEngine growthEngine;
     /** Single atomic snapshot of all reloadable state so readers never observe torn config/storage/messages combinations. */
     private volatile CoreState state;
     private volatile boolean closed;
@@ -61,19 +53,23 @@ public final class FlectoneGrowthCore {
     public Storage storage() { return state.storage(); }
     public GenderRegistry genderRegistry() { return state.genderRegistry(); }
     public Messages messages() { return state.messages(); }
+    public Scheduler scheduler() { return platform.scheduler(); }
+    public GrowthEngine growthEngine() { return growthEngine; }
 
     /**
-     * @param platform       platform-supplied handle (data folder, logger, scheduler, server id)
-     * @param platformModule binds {@link Scheduler}, {@link NetworkMessenger} and {@link PlayerLookup}
-     * @param resources      every parsed config resource - see {@link ConfigBundle}
+     * @param platform     platform-supplied handle (data folder, logger, scheduler, server id)
+     * @param messenger    cross-server sync transport (or {@link NetworkMessenger#DISABLED})
+     * @param playerLookup online-player lookup by UUID
+     * @param resources    every parsed config resource - see {@link ConfigBundle}
      */
-    public static FlectoneGrowthCore bootstrap(Platform platform, Module platformModule, ConfigBundle resources) {
+    public static FlectoneGrowthCore bootstrap(Platform platform, NetworkMessenger messenger,
+                                               PlayerLookup playerLookup, ConfigBundle resources) {
         FlectoneGrowthCore core = new FlectoneGrowthCore(platform);
-        core.buildAll(platformModule, resources);
+        core.buildAll(messenger, playerLookup, resources);
         return core;
     }
 
-    private void buildAll(Module platformModule, ConfigBundle resources) {
+    private void buildAll(NetworkMessenger messenger, PlayerLookup playerLookup, ConfigBundle resources) {
         CoreConfig initialConfig = new CoreConfig(resources.mainConfig());
         IntegrationsConfig initialIntegrations = new IntegrationsConfig(resources.integrationsConfig());
         GenderRegistry initialGenderRegistry = new GenderRegistry(resources.genderConfig(), initialConfig.maxScale());
@@ -82,15 +78,15 @@ public final class FlectoneGrowthCore {
         Storage initialStorage = initStorage(platform.logger(), platform.dataFolder(), initialConfig);
         this.state = new CoreState(initialConfig, initialIntegrations, initialStorage, initialGenderRegistry, initialMessages);
 
-        this.injector = Guice.createInjector(
-                new CoreModule(this::config, this::storage, this::genderRegistry),
-                platformModule,
-                new AbstractModule() {
-                    @Override
-                    protected void configure() {
-                        bind(Platform.class).toInstance(platform);
-                    }
-                }
+        this.growthEngine = new GrowthEngine(
+                platform,
+                new ProfileCache(),
+                new UsernameCache(),
+                messenger,
+                playerLookup,
+                initialConfig,
+                initialStorage,
+                initialGenderRegistry
         );
     }
 
@@ -118,10 +114,7 @@ public final class FlectoneGrowthCore {
         throw new IllegalStateException("All storage backends failed to initialise (configured + YAML fallback).");
     }
 
-    /**
-     * Rebuilds config/storage/gender registry from freshly re-read files and hot-swaps them into the
-     * running engine.
-     */
+    /** Rebuilds config/storage/gender registry from freshly re-read files and hot-swaps them into the running engine. */
     public void reload(ConfigBundle resources) {
         synchronized (reloadLock) {
             if (closed) return;
@@ -151,7 +144,7 @@ public final class FlectoneGrowthCore {
                 }
 
                 this.state = new CoreState(newConfig, newIntegrations, newStorage, newGenderRegistry, newMessages);
-                growthEngine().applyReload(newConfig, newStorage, newGenderRegistry);
+                growthEngine.applyReload(newConfig, newStorage, newGenderRegistry);
             } catch (RuntimeException e) {
                 if (storageChanged && newStorage != oldStorage) {
                     newStorage.close();
@@ -175,7 +168,6 @@ public final class FlectoneGrowthCore {
         };
     }
 
-    /** Whether any DB connection detail {@link #reload} would otherwise silently keep using has changed. */
     private static boolean connectionSettingsChanged(CoreConfig oldConfig, CoreConfig newConfig) {
         return !oldConfig.dbHost().equals(newConfig.dbHost())
                 || oldConfig.dbPort() != newConfig.dbPort()
@@ -195,9 +187,9 @@ public final class FlectoneGrowthCore {
         synchronized (reloadLock) {
             if (closed) return;
             closed = true;
-            if (injector != null) {
+            if (growthEngine != null) {
                 try {
-                    growthEngine().flushAllOnlinePlaytimes();
+                    growthEngine.flushAllOnlinePlaytimes();
                 } catch (RuntimeException e) {
                     platform.logger().warning("Failed to flush online playtimes during shutdown: " + e.getMessage());
                 }
@@ -209,10 +201,6 @@ public final class FlectoneGrowthCore {
         }
     }
 
-    public GrowthEngine growthEngine() {
-        return injector.getInstance(GrowthEngine.class);
-    }
-
     public String genderDisplayName(Gender gender) {
         CoreState s = this.state;
         return s.genderRegistry().resolveDisplayName(gender, s.messages()::rawOrNull);
@@ -220,7 +208,7 @@ public final class FlectoneGrowthCore {
 
     /** {@code player}'s *current* gender's display name - see {@link #genderDisplayName(Gender)}. */
     public String genderDisplayName(PlatformPlayer player) {
-        return genderDisplayName(growthEngine().genderOf(player));
+        return genderDisplayName(growthEngine.genderOf(player));
     }
 
     /** {@code gender}'s configured display name in {@code locale} (or config.yml's default when {@code locale} is {@code null}/not loaded) - see {@link #genderDisplayName(Gender)}. */
@@ -231,6 +219,6 @@ public final class FlectoneGrowthCore {
 
     /** {@code player}'s *current* gender's display name in {@code locale} - see {@link #genderDisplayName(Gender, String)}. */
     public String genderDisplayName(PlatformPlayer player, String locale) {
-        return genderDisplayName(growthEngine().genderOf(player), locale);
+        return genderDisplayName(growthEngine.genderOf(player), locale);
     }
 }

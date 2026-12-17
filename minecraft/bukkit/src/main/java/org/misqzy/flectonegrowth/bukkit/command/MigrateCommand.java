@@ -71,7 +71,7 @@ public final class MigrateCommand {
         FlectoneGrowthMessages.send(core, sender, "admin.migrate-playtime-started",
                 Map.of("count", String.valueOf(estimatedTotal)));
 
-        core.injector().getInstance(org.misqzy.flectonegrowth.common.platform.Scheduler.class).runAsync(() -> {
+        core.scheduler().runAsync(() -> {
             try {
                 Map<UUID, Long> secondsByUuid = new HashMap<>();
                 Map<UUID, String> namesByUuid = new HashMap<>(onlineNames);
@@ -107,7 +107,7 @@ public final class MigrateCommand {
                 int migrated = engine.addPlaytimeBatch(secondsByUuid, namesByUuid);
                 int finalSkipped = skipped + Math.max(0, secondsByUuid.size() - migrated);
 
-                core.injector().getInstance(org.misqzy.flectonegrowth.common.platform.Scheduler.class).runSync(() -> {
+                core.scheduler().runSync(() -> {
                     if (!(sender instanceof Player p) || p.isOnline()) {
                         FlectoneGrowthMessages.send(core, sender, "admin.migrate-playtime-done", Map.of(
                                 "migrated", String.valueOf(migrated),
@@ -128,7 +128,7 @@ public final class MigrateCommand {
                 });
             } catch (RuntimeException e) {
                 PluginLog.error(plugin.getLogger(), "Playtime migration", e);
-                core.injector().getInstance(org.misqzy.flectonegrowth.common.platform.Scheduler.class).runSync(() -> {
+                core.scheduler().runSync(() -> {
                     if (!(sender instanceof Player p) || p.isOnline()) {
                         FlectoneGrowthMessages.send(core, sender, "command.error");
                     }

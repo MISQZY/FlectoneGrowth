@@ -96,8 +96,7 @@ public final class GrowthCommand {
         }
 
         java.io.File statsDir = MigrateCommand.primaryStatsDir();
-        org.misqzy.flectonegrowth.common.platform.Scheduler scheduler =
-                core.injector().getInstance(org.misqzy.flectonegrowth.common.platform.Scheduler.class);
+        org.misqzy.flectonegrowth.common.platform.Scheduler scheduler = core.scheduler();
         scheduler.runAsync(() -> {
             try {
                 GrowthEngine engine = core.growthEngine();

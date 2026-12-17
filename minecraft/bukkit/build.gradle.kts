@@ -110,12 +110,7 @@ tasks.named<com.github.jengelman.gradle.plugins.shadow.tasks.ShadowJar>("shadowJ
         duplicatesStrategy = DuplicatesStrategy.INCLUDE
     }
     mergeServiceFiles()
-    relocate("com.google.inject", "org.misqzy.flectonegrowth.bukkit.libs.guice")
-    relocate("com.google.common", "org.misqzy.flectonegrowth.bukkit.libs.guava.common")
-    relocate("com.google.thirdparty", "org.misqzy.flectonegrowth.bukkit.libs.guava.thirdparty")
     relocate("com.google.gson", "org.misqzy.flectonegrowth.bukkit.libs.gson")
-    relocate("jakarta.inject", "org.misqzy.flectonegrowth.bukkit.libs.jakarta.inject")
-    relocate("org.aopalliance", "org.misqzy.flectonegrowth.bukkit.libs.aopalliance")
     relocate("io.leangen.geantyref", "org.misqzy.flectonegrowth.bukkit.libs.geantyref")
     relocate("com.zaxxer.hikari", "org.misqzy.flectonegrowth.bukkit.libs.hikari")
     relocate("org.slf4j", "org.misqzy.flectonegrowth.bukkit.libs.slf4j")
