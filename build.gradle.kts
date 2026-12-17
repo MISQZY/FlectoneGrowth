@@ -1,17 +1,7 @@
 plugins {
     java
-    // com.github.johnrengelman.shadow is unmaintained (its ASM can't read
-    // Java 25 class files - "Unsupported class file major version 69").
-    // com.gradleup.shadow is the actively maintained fork, same task API.
-    // The project now runs on Gradle 9 (needed for the Java-25 toolchain -
-    // see gradle.properties/javaVersion), so use the shadow 9.x line built
-    // for Gradle 9, which bundles a current-enough ASM natively. (An
-    // earlier attempt forced ASM onto shadow 8.3.6 via a `buildscript`
-    // classpath override - that read Java 25 class files fine, but its
-    // Groovy relocation code called an ASM `Remapper` method whose
-    // signature had changed in the forced-newer ASM, throwing
-    // `MissingMethodException`. Not worth chasing further once a shadow
-    // version built for this ASM/Gradle combination was available.)
+    // com.gradleup.shadow is the actively maintained fork of shadow with
+    // Gradle 9 support and current ASM bytecode handling.
     id("com.gradleup.shadow") version "9.6.1" apply false
 }
 
@@ -21,7 +11,6 @@ allprojects {
 
     repositories {
         mavenCentral()
-        mavenLocal()
     }
 }
 
@@ -48,6 +37,11 @@ subprojects {
 
     tasks.withType<ProcessResources> {
         filteringCharset = "UTF-8"
+    }
+
+    tasks.withType<AbstractArchiveTask>().configureEach {
+        isPreserveFileTimestamps = false
+        isReproducibleFileOrder = true
     }
 
     // Single source of truth for the plugin version is the `pluginVersion`
@@ -94,8 +88,7 @@ subprojects {
     // directory name - with the core/minecraft/{platform} layout that's
     // just "bukkit.jar", "velocity.jar", etc, which is far too generic for a
     // jar someone drops into a plugins/ folder alongside a dozen others.
-    // Reuses buildVersionPackages' keys since it's the same "which projects
-    // are actual distributable platform plugins" set.
+    // Applies to each platform listed in `distributablePlatforms` above.
     if (distributablePlatforms.contains(project.name)) {
         extensions.configure<BasePluginExtension> {
             archivesName.set("FlectoneGrowth-${project.name.replaceFirstChar(Char::uppercase)}")

@@ -10,8 +10,26 @@ repositories {
     maven("https://repo.extendedclip.com/releases/")
 }
 
+val velocityPluginJar = configurations.create("velocityPluginJar") {
+    isCanBeConsumed = false
+    isCanBeResolved = true
+}
+
+configurations.named("runtimeClasspath") {
+    // Strip compile-only annotation jars pulled transitively by Guava/Gson/Adventure so they
+    // never leak unrelocated into the shaded runtime plugin jar.
+    exclude(group = "org.checkerframework", module = "checker-qual")
+    exclude(group = "com.google.errorprone", module = "error_prone_annotations")
+    exclude(group = "com.google.code.findbugs", module = "jsr305")
+    exclude(group = "com.google.j2objc", module = "j2objc-annotations")
+    exclude(group = "com.google.auto.service", module = "auto-service-annotations")
+    exclude(group = "org.jetbrains", module = "annotations")
+    exclude(group = "org.jspecify", module = "jspecify")
+}
+
 dependencies {
     implementation(project(":core"))
+    velocityPluginJar(project(":minecraft:velocity"))
 
     // spigot-api (not paper-api) so this module only ever compiles against
     // what plain Bukkit/CraftBukkit/Spigot actually provide - this is the
@@ -76,12 +94,18 @@ tasks.named<com.github.jengelman.gradle.plugins.shadow.tasks.ShadowJar>("shadowJ
     // that's still easy to mistake for a second real build artifact.
     archiveClassifier.set("premerge")
     destinationDirectory.set(layout.buildDirectory.dir("intermediates/shadow"))
+    // Shadow 9 defaults to DuplicatesStrategy.EXCLUDE, which silently drops duplicate
+    // META-INF/services/* files (e.g. java.sql.Driver for MySQL/MariaDB) before
+    // ServiceFileTransformer can merge them.
+    filesMatching("META-INF/services/**") {
+        duplicatesStrategy = DuplicatesStrategy.INCLUDE
+    }
     mergeServiceFiles()
     relocate("com.google.inject", "org.misqzy.flectonegrowth.bukkit.libs.guice")
     relocate("com.google.common", "org.misqzy.flectonegrowth.bukkit.libs.guava.common")
     relocate("com.google.thirdparty", "org.misqzy.flectonegrowth.bukkit.libs.guava.thirdparty")
+    relocate("com.google.gson", "org.misqzy.flectonegrowth.bukkit.libs.gson")
     relocate("jakarta.inject", "org.misqzy.flectonegrowth.bukkit.libs.jakarta.inject")
-    relocate("javax.inject", "org.misqzy.flectonegrowth.bukkit.libs.javax.inject")
     relocate("org.aopalliance", "org.misqzy.flectonegrowth.bukkit.libs.aopalliance")
     relocate("io.leangen.geantyref", "org.misqzy.flectonegrowth.bukkit.libs.geantyref")
     relocate("com.zaxxer.hikari", "org.misqzy.flectonegrowth.bukkit.libs.hikari")
@@ -89,8 +113,15 @@ tasks.named<com.github.jengelman.gradle.plugins.shadow.tasks.ShadowJar>("shadowJ
     relocate("org.yaml.snakeyaml", "org.misqzy.flectonegrowth.bukkit.libs.snakeyaml")
     relocate("org.incendo.cloud", "org.misqzy.flectonegrowth.bukkit.libs.cloud")
     relocate("net.kyori", "org.misqzy.flectonegrowth.bukkit.libs.kyori")
+    relocate("org.h2", "org.misqzy.flectonegrowth.bukkit.libs.h2")
+    relocate("com.mysql", "org.misqzy.flectonegrowth.bukkit.libs.mysql")
+    relocate("org.mariadb", "org.misqzy.flectonegrowth.bukkit.libs.mariadb")
     // Never bundle (or relocate) FlectonePulse's API - the real plugin supplies it.
     exclude("net/flectone/**")
+    // Strip JPMS descriptors, maven metadata, and cloud-annotations' javac processor.
+    exclude("module-info.class", "META-INF/versions/*/module-info.class")
+    exclude("META-INF/maven/**")
+    exclude("META-INF/services/javax.annotation.processing.Processor")
 }
 
 // The plain `jar` task's own output would otherwise collide with pluginJar's
@@ -138,8 +169,10 @@ tasks.named("jar") {
  * Velocity supplies it externally from the proxy's own classpath, same as
  * always; only the *reference* to it needed to stay untouched).
  */
+val shadowJarTask = tasks.named<com.github.jengelman.gradle.plugins.shadow.tasks.ShadowJar>("shadowJar")
+
 val pluginJar = tasks.register<Jar>("pluginJar") {
-    dependsOn(tasks.named("shadowJar"), project(":minecraft:velocity").tasks.named("jar"))
+    dependsOn(shadowJarTask)
     group = "build"
     description = "Merges the Bukkit shadowJar and the Velocity jar into the one FlectoneGrowth-Bukkit-<version>.jar this build installs."
     archiveBaseName.set("FlectoneGrowth-Bukkit")
@@ -147,9 +180,12 @@ val pluginJar = tasks.register<Jar>("pluginJar") {
     archiveVersion.set(project.version.toString())
     destinationDirectory.set(layout.buildDirectory.dir("libs"))
     duplicatesStrategy = DuplicatesStrategy.EXCLUDE
+    manifest {
+        attributes("Multi-Release" to "true")
+    }
 
-    from({ zipTree(tasks.named<com.github.jengelman.gradle.plugins.shadow.tasks.ShadowJar>("shadowJar").get().archiveFile) })
-    from({ zipTree((project(":minecraft:velocity").tasks.named("jar").get() as Jar).archiveFile) })
+    from(shadowJarTask.map { zipTree(it.archiveFile) })
+    from(velocityPluginJar.elements.map { files -> files.map { zipTree(it) } })
 }
 
 tasks.build {

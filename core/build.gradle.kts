@@ -9,7 +9,7 @@ dependencies {
     api("net.kyori:adventure-text-minimessage:${project.findProperty("adventureVersion")}")
     api("org.yaml:snakeyaml:${project.findProperty("snakeyamlVersion")}")
 
-    api("com.zaxxer:HikariCP:${project.findProperty("hikariVersion")}")
+    implementation("com.zaxxer:HikariCP:${project.findProperty("hikariVersion")}")
     compileOnly("com.h2database:h2:${project.findProperty("h2Version")}")
     compileOnly("com.mysql:mysql-connector-j:${project.findProperty("mysqlVersion")}")
     compileOnly("org.mariadb.jdbc:mariadb-java-client:${project.findProperty("mariadbVersion")}")
@@ -26,7 +26,9 @@ dependencies {
 tasks.test {
     useJUnitPlatform()
     // Message-catalog tests read the bundled localizations straight from the bukkit module.
-    systemProperty("localizations.dir", rootProject.file("minecraft/bukkit/src/main/resources/localizations").absolutePath)
+    val locDir = rootProject.file("minecraft/bukkit/src/main/resources/localizations")
+    inputs.dir(locDir).withPathSensitivity(PathSensitivity.RELATIVE)
+    systemProperty("localizations.dir", locDir.absolutePath)
 }
 
 // core is a plain library jar consumed by every platform module - it is
