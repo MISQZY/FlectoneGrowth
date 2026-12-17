@@ -55,8 +55,7 @@ public final class SchemaMigrations {
              * network.blocklist (a network-wide list of excluded server ids)
              * was replaced with two per-server booleans, network.per-server
              * and network.include-server (see ConfigMigrations' matching
-             * "0.2.1" step and ARCHITECTURE.md "network.blocklist"/
-             * "network.per-server" / "network.include-server"). Supporting
+             * "0.2.1" step). Supporting
              * network.per-server requires flectonegrowth_playtime to key each
              * row by (uuid, server) instead of uuid alone, so a server can
              * keep its own bucket instead of always sharing one network-wide

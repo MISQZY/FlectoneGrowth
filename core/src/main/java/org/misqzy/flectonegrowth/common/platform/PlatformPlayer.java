@@ -31,8 +31,7 @@ public interface PlatformPlayer {
     /**
      * Seconds of accumulated play time from this server's own local
      * statistic - used to drive growth only when {@code network.sync-enabled}
-     * is off (see {@code GrowthEngine}'s "Playtime tracking" doc in
-     * {@code ARCHITECTURE.md}); with sync on, growth reads the shared,
+     * is off; with sync on, growth reads the shared,
      * cross-server-consistent record instead.
      */
     long playedSeconds();

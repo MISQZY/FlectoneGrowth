@@ -16,7 +16,7 @@ import java.util.UUID;
  * proxy module (Velocity) could decode the exact same bytes off their
  * respective plugin-messaging channel without any Bukkit dependency on the
  * proxy side, even though Velocity chooses not to (it relays the raw bytes
- * unmodified instead - see {@code docs/ARCHITECTURE.md}).
+ * unmodified instead).
  */
 public final class SyncMessageCodec {
 

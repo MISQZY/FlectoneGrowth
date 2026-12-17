@@ -2,9 +2,8 @@ package org.misqzy.flectonegrowth.common.domain;
 
 /**
  * One player's persisted playtime record - modeled on FlectonePulse's own
- * {@code fp_time} table ({@code first}/{@code last}/{@code total}/{@code sessions}),
- * decompiled from {@code net.flectone.pulse:core} to confirm the shape (see
- * {@code ARCHITECTURE.md} "Playtime tracking"). Unlike FlectonePulse's millisecond
+ * {@code fp_time} table ({@code first}/{@code last}/{@code total}/{@code sessions}).
+ * Unlike FlectonePulse's millisecond
  * fields, {@code first}/{@code last}/{@code total} here are all in seconds, matching
  * this project's existing convention ({@code growTimeSeconds()}, {@code targetGrowthSeconds()}).
  *

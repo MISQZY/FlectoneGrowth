@@ -39,7 +39,7 @@ public interface Storage {
     boolean setGrowthTimeSeconds(UUID uuid, long seconds);
 
     // Playtime tracking (first/last/total/sessions per player - modeled on
-    // FlectonePulse's own scheme, see ARCHITECTURE.md "Playtime tracking").
+    // FlectonePulse's own scheme).
     // Each row is keyed by (uuid, server) - `server` is "" for the shared
     // network-wide bucket (network.per-server: false) or the running
     // server's own id when tracking a per-server bucket (network.per-server:

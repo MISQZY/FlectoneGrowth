@@ -17,9 +17,8 @@ import org.misqzy.flectonegrowth.bukkit.UpdateNotifier;
 import java.util.UUID;
 
 /**
- * Drives the growth engine's player lifecycle from Bukkit events, plus a
- * respawn hook the original plugin did not have (see
- * {@code docs/ARCHITECTURE.md} "Bugs fixed" #5).
+ * Drives the growth engine's player lifecycle from Bukkit events, including
+ * a delayed respawn hook so scale sticks across respawn attribute resets.
  */
 @RequiredArgsConstructor
 public final class PlayerConnectionListener implements Listener {

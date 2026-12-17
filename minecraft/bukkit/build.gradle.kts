@@ -5,8 +5,7 @@ plugins {
 
 repositories {
     maven("https://repo.papermc.io/repository/maven-public/")
-    // The old /content/repositories/placeholders/ path 404s now; ExtendedClip
-    // moved their release repo to /releases/ (verified live, see docs/BUILD.md).
+    // ExtendedClip's release repository for PlaceholderAPI.
     maven("https://repo.extendedclip.com/releases/")
 }
 
@@ -146,7 +145,7 @@ tasks.named("jar") {
  * module's build/libs/). Works dropped into either a Bukkit-family server's
  * plugins/ folder (reads plugin.yml, loads FlectoneGrowthPlugin) or a
  * Velocity proxy's (reads velocity-plugin.json, loads
- * FlectoneGrowthVelocityPlugin) - see docs/ARCHITECTURE.md.
+ * FlectoneGrowthVelocityPlugin).
  *
  * Deliberately NOT done by adding minecraft:velocity as a compileOnly/
  * implementation dependency of this module and letting shadowJar merge it

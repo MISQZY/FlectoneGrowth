@@ -18,7 +18,6 @@ import org.slf4j.Logger;
  * channel. Deliberately has no dependency on core: it never decodes a
  * {@code SyncMessage}, it just forwards whatever bytes arrive on this
  * channel from one backend server to every other connected backend server.
- * See {@code docs/ARCHITECTURE.md} "Cross-server sync protocol".
  */
 @Plugin(
         id = "flectonegrowth",

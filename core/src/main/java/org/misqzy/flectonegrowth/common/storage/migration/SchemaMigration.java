@@ -19,9 +19,7 @@ import java.util.List;
  * gated by a version stored in the database itself - their {@code fp_version}
  * table) - adapted for this project's smaller, simpler schema and its
  * existing per-dialect split ({@link AbstractSqlStorage}
- * for MySQL/MariaDB, {@link H2Storage}
- * independently for H2 - see {@code docs/ARCHITECTURE.md} "Bugs fixed" #1
- * for why those two are never collapsed together).
+ * for MySQL/MariaDB, {@link H2Storage} independently for H2).
  *
  * <p>{@code targetVersion()} is the plugin's own semver (the same
  * {@code config.yml} {@code version} string {@link ConfigMigrationStep}

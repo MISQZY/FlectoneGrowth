@@ -10,9 +10,8 @@ import java.util.UUID;
 
 /**
  * Loads/persists each player's playtime record - modeled on FlectonePulse's
- * own scheme (see {@code ARCHITECTURE.md} "Playtime tracking"): a frozen
- * {@code total} checkpointed at join/quit, reconstructed live as
- * {@code total + (now - last)} while online rather than written continuously.
+ * own scheme: a frozen {@code total} checkpointed at join/quit, reconstructed
+ * live using monotonic session elapsed time rather than written continuously.
  *
  * <p><b>Storage calls in here are blocking</b> - call only from an async
  * thread, same contract as {@link GrowthTimeAssigner}.</p>

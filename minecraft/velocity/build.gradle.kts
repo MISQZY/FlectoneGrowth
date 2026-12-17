@@ -16,8 +16,7 @@ tasks.test {
     useJUnitPlatform()
 }
 
-// minecraft:velocity intentionally does not depend on core
-// (see docs/ARCHITECTURE.md) - it only relays opaque bytes on the
+// minecraft:velocity intentionally does not depend on core - it only relays opaque bytes on the
 // flectonegrowth:sync channel between backend servers and never decodes a
 // SyncMessage, so it stays a plain jar with no runtime dependencies to
 // shade and no shadow plugin applied.
