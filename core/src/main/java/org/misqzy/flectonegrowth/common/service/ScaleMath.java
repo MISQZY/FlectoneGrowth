@@ -39,6 +39,7 @@ public final class ScaleMath {
 
     /** Formats growth progress in {@code [0.0, 1.0]} as a whole-number percentage, e.g. {@code 42%}. */
     public static String formatPercentage(double progress) {
+        if (!Double.isFinite(progress)) return "0%";
         return String.format(Locale.US, "%.0f%%", Math.max(0.0, Math.min(1.0, progress)) * 100.0);
     }
 
@@ -49,11 +50,14 @@ public final class ScaleMath {
     }
 
     public static double scaleAtProgress(double progress, double minScale, double maxScale) {
+        if (!Double.isFinite(progress) || progress <= 0.0) return minScale;
+        if (progress >= 1.0) return maxScale;
         return minScale + (maxScale - minScale) * progress;
     }
 
     public static long secondsRemaining(long playedSeconds, long targetSeconds) {
-        return Math.max(0L, targetSeconds - playedSeconds);
+        if (targetSeconds <= 0) return 0L;
+        return Math.max(0L, targetSeconds - Math.max(0L, playedSeconds));
     }
 
     /**
@@ -76,6 +80,9 @@ public final class ScaleMath {
      * {@code value} is genuinely out of range.
      */
     public static OptionalDouble clampToRange(double value, double min, double max) {
+        if (!Double.isFinite(value) || !Double.isFinite(min) || !Double.isFinite(max) || min > max) {
+            return OptionalDouble.empty();
+        }
         if (value < min) {
             return (min - value) <= BOUNDARY_TOLERANCE ? OptionalDouble.of(min) : OptionalDouble.empty();
         }

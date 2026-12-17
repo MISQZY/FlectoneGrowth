@@ -20,6 +20,7 @@ import org.misqzy.flectonegrowth.common.platform.PlatformPlayer;
 import org.misqzy.flectonegrowth.common.service.GrowthEngine;
 import org.misqzy.flectonegrowth.common.storage.Storage;
 import org.misqzy.flectonegrowth.common.storage.StorageFactory;
+import org.misqzy.flectonegrowth.common.storage.StorageType;
 
 import java.util.logging.Logger;
 
@@ -32,36 +33,34 @@ import java.util.logging.Logger;
  */
 public final class FlectoneGrowthCore {
 
+    private record CoreState(
+            CoreConfig config,
+            IntegrationsConfig integrations,
+            Storage storage,
+            GenderRegistry genderRegistry,
+            Messages messages
+    ) {}
+
     private final Platform platform;
     @Getter
     @Accessors(fluent = true)
     private Injector injector;
-    // volatile: reload() now runs its blocking file/DB I/O off the main
-    // thread (see FlectoneGrowthPlugin#reload) and swaps these in from there,
-    // while commands/PAPI/etc. keep reading them on the main thread.
-    @Getter
-    @Accessors(fluent = true)
-    private volatile CoreConfig config;
-    @Getter
-    @Accessors(fluent = true)
-    private volatile IntegrationsConfig integrations;
-    @Getter
-    @Accessors(fluent = true)
-    private volatile Storage storage;
-    @Getter
-    @Accessors(fluent = true)
-    private volatile GenderRegistry genderRegistry;
-    @Getter
-    @Accessors(fluent = true)
-    private volatile Messages messages;
+    /** Single atomic snapshot of all reloadable state so readers never observe torn config/storage/messages combinations. */
+    private volatile CoreState state;
+    private volatile boolean closed;
 
-    // Guards reload() against overlapping invocations (e.g. an admin double-tapping /fg reload, or one
-    // manual + one scripted trigger landing close together) - see that method's own comment.
+    // Guards reload() and shutdown() against overlapping invocations.
     private final Object reloadLock = new Object();
 
     private FlectoneGrowthCore(Platform platform) {
         this.platform = platform;
     }
+
+    public CoreConfig config() { return state.config(); }
+    public IntegrationsConfig integrations() { return state.integrations(); }
+    public Storage storage() { return state.storage(); }
+    public GenderRegistry genderRegistry() { return state.genderRegistry(); }
+    public Messages messages() { return state.messages(); }
 
     /**
      * @param platform       platform-supplied handle (data folder, logger, scheduler, server id)
@@ -75,14 +74,16 @@ public final class FlectoneGrowthCore {
     }
 
     private void buildAll(Module platformModule, ConfigBundle resources) {
-        this.config = new CoreConfig(resources.mainConfig());
-        this.integrations = new IntegrationsConfig(resources.integrationsConfig());
-        this.storage = initStorage(platform.logger(), platform.dataFolder(), config);
-        this.genderRegistry = new GenderRegistry(resources.genderConfig(), config.maxScale());
-        this.messages = new Messages(resources.messagesByLocale(), config.locale(), config.primaryColor(), config.secondaryColor(), resources.fcolors());
+        CoreConfig initialConfig = new CoreConfig(resources.mainConfig());
+        IntegrationsConfig initialIntegrations = new IntegrationsConfig(resources.integrationsConfig());
+        GenderRegistry initialGenderRegistry = new GenderRegistry(resources.genderConfig(), initialConfig.maxScale());
+        Messages initialMessages = new Messages(resources.messagesByLocale(), initialConfig.locale(),
+                initialConfig.primaryColor(), initialConfig.secondaryColor(), resources.fcolors());
+        Storage initialStorage = initStorage(platform.logger(), platform.dataFolder(), initialConfig);
+        this.state = new CoreState(initialConfig, initialIntegrations, initialStorage, initialGenderRegistry, initialMessages);
 
         this.injector = Guice.createInjector(
-                new CoreModule(config, storage, genderRegistry),
+                new CoreModule(this::config, this::storage, this::genderRegistry),
                 platformModule,
                 new AbstractModule() {
                     @Override
@@ -93,14 +94,18 @@ public final class FlectoneGrowthCore {
         );
     }
 
-    /** Falls back to YAML storage if the configured backend fails to initialise (e.g. bad DB credentials). */
+    /** Falls back to YAML storage if the configured backend fails to initialise (e.g. bad DB credentials or invalid table-prefix). */
     private static Storage initStorage(Logger logger, java.io.File dataFolder, CoreConfig config) {
-        Storage primary = StorageFactory.create(logger, dataFolder, config);
-        if (primary.initialize()) {
-            if (!primary.testConnection()) {
-                logger.fine("Storage connection test failed after initialisation.");
+        try {
+            Storage primary = StorageFactory.create(logger, dataFolder, config);
+            if (primary.initialize()) {
+                if (!primary.testConnection()) {
+                    logger.fine("Storage connection test failed after initialisation.");
+                }
+                return primary;
             }
-            return primary;
+        } catch (RuntimeException e) {
+            logger.severe("Failed to construct " + config.storageType() + " storage: " + e.getMessage());
         }
 
         logger.severe(config.storageType() + " storage is unavailable, falling back to YAML (see the error above).");
@@ -116,63 +121,61 @@ public final class FlectoneGrowthCore {
     /**
      * Rebuilds config/storage/gender registry from freshly re-read files and hot-swaps them into the
      * running engine.
-     *
-     * <p>Synchronized on {@link #reloadLock} - without this, two overlapping calls (already reachable via
-     * {@code FlectoneGrowthPlugin#reload}, which just dispatches each invocation onto its own async task and
-     * returns immediately) could both read the same {@code Storage oldStorage = storage} while it's still
-     * the old instance, both independently build their own new {@link Storage} via {@link #initStorage}, and
-     * both then unconditionally do {@code this.storage = newStorage} - whichever call's write loses the race
-     * leaves its own freshly-built connection pool referenced by nobody, since each only closes the *old*
-     * instance it captured, never the other call's *new* one. A real, reachable trigger: an admin re-running
-     * {@code /fg reload} while testing new DB credentials.</p>
      */
     public void reload(ConfigBundle resources) {
         synchronized (reloadLock) {
-            CoreConfig newConfig = new CoreConfig(resources.mainConfig());
-            GenderRegistry newGenderRegistry = new GenderRegistry(resources.genderConfig(), newConfig.maxScale());
+            if (closed) return;
 
-            Storage oldStorage = storage;
-            Storage newStorage = storage;
-            // Comparing only the storage *type* would miss an admin editing DB host/port/credentials/
-            // database name/table-prefix while keeping the same backend - that used to leave the old
-            // connection pool running against the old settings until a full restart, with nothing
-            // telling the admin their edit didn't take effect.
-            boolean storageChanged = storage.type() != newConfig.storageType() || connectionSettingsChanged(config, newConfig);
+            CoreState current = this.state;
+            CoreConfig oldConfig = current.config();
+            Storage oldStorage = current.storage();
+
+            // Build all pure-memory configs BEFORE opening a new storage pool so a failure
+            // in gender/integrations/messages can never leak an opened HikariDataSource.
+            CoreConfig newConfig = new CoreConfig(resources.mainConfig());
+            IntegrationsConfig newIntegrations = new IntegrationsConfig(resources.integrationsConfig());
+            GenderRegistry newGenderRegistry = new GenderRegistry(resources.genderConfig(), newConfig.maxScale());
+            Messages newMessages = new Messages(resources.messagesByLocale(), newConfig.locale(),
+                    newConfig.primaryColor(), newConfig.secondaryColor(), resources.fcolors());
+
+            Storage newStorage = oldStorage;
+            boolean storageChanged = storageChanged(oldConfig, oldStorage, newConfig);
             if (storageChanged) {
                 newStorage = initStorage(platform.logger(), platform.dataFolder(), newConfig);
             }
 
-            // NetworkMessenger is bound once, at bootstrap (GrowthEngine holds a final reference to
-            // whichever one - a real BukkitNetworkMessenger or NetworkMessenger.DISABLED - the platform
-            // module built and bound then) - reload has no way to rebind it, so toggling this here would
-            // otherwise silently do nothing (no broadcast/receive change) until a full restart, with the
-            // reload still reporting success. Not attempting a live rebind here (it would mean either
-            // GrowthEngine holding a mutable messenger reference or fully re-registering the plugin-
-            // messaging channel mid-runtime, more risk than a rarely-toggled setting justifies) - warning
-            // instead so the gap is at least visible.
-            if (config.networkSyncEnabled() != newConfig.networkSyncEnabled()) {
-                platform.logger().warning("network.sync-enabled changed (" + config.networkSyncEnabled() + " -> "
-                        + newConfig.networkSyncEnabled() + "); restart the server for it to take effect.");
+            try {
+                if (oldConfig.networkSyncEnabled() != newConfig.networkSyncEnabled()) {
+                    platform.logger().warning("network.sync-enabled changed (" + oldConfig.networkSyncEnabled() + " -> "
+                            + newConfig.networkSyncEnabled() + "); restart the server for it to take effect.");
+                }
+
+                this.state = new CoreState(newConfig, newIntegrations, newStorage, newGenderRegistry, newMessages);
+                growthEngine().applyReload(newConfig, newStorage, newGenderRegistry);
+            } catch (RuntimeException e) {
+                if (storageChanged && newStorage != oldStorage) {
+                    newStorage.close();
+                }
+                this.state = current;
+                throw e;
             }
 
-            this.config = newConfig;
-            this.integrations = new IntegrationsConfig(resources.integrationsConfig());
-            this.storage = newStorage;
-            this.genderRegistry = newGenderRegistry;
-            this.messages = new Messages(resources.messagesByLocale(), newConfig.locale(), newConfig.primaryColor(), newConfig.secondaryColor(), resources.fcolors());
-
-            // GrowthEngine keeps its own Storage reference, only updated by
-            // applyReload below - closing oldStorage before that call would let
-            // any in-flight async GrowthEngine operation (scheduled before this
-            // reload started) call a method on an already-closed HikariDataSource.
-            // Closing last, after every consumer has switched to newStorage,
-            // shrinks that window down to nothing but the swap itself.
-            growthEngine().applyReload(newConfig, newStorage, newGenderRegistry);
-            if (storageChanged) oldStorage.close();
+            if (storageChanged && oldStorage != newStorage) {
+                oldStorage.close();
+            }
         }
     }
 
-    /** Whether any DB connection detail {@link #reload} would otherwise silently keep using has changed - see the call site's comment. */
+    private static boolean storageChanged(CoreConfig oldConfig, Storage oldStorage, CoreConfig newConfig) {
+        if (oldStorage.type() != newConfig.storageType()) return true;
+        return switch (newConfig.storageType()) {
+            case YAML -> false;
+            case H2 -> !oldConfig.dbTablePrefix().equals(newConfig.dbTablePrefix());
+            case MYSQL, MARIADB -> connectionSettingsChanged(oldConfig, newConfig);
+        };
+    }
+
+    /** Whether any DB connection detail {@link #reload} would otherwise silently keep using has changed. */
     private static boolean connectionSettingsChanged(CoreConfig oldConfig, CoreConfig newConfig) {
         return !oldConfig.dbHost().equals(newConfig.dbHost())
                 || oldConfig.dbPort() != newConfig.dbPort()
@@ -189,26 +192,30 @@ public final class FlectoneGrowthCore {
     }
 
     public void shutdown() {
-        if (storage != null) storage.close();
+        synchronized (reloadLock) {
+            if (closed) return;
+            closed = true;
+            if (injector != null) {
+                try {
+                    growthEngine().flushAllOnlinePlaytimes();
+                } catch (RuntimeException e) {
+                    platform.logger().warning("Failed to flush online playtimes during shutdown: " + e.getMessage());
+                }
+            }
+            CoreState current = this.state;
+            if (current != null && current.storage() != null) {
+                current.storage().close();
+            }
+        }
     }
 
     public GrowthEngine growthEngine() {
         return injector.getInstance(GrowthEngine.class);
     }
 
-    /**
-     * {@code gender}'s configured display name in config.yml's default
-     * locale (falls back to its key if none is configured) - the
-     * composition every caller needs {@link GenderRegistry#resolveDisplayName}
-     * for, in one place instead of each re-wiring {@code messages()::rawOrNull}
-     * into it. For a caller rendering a message in a specific recipient's own
-     * locale (e.g. a command reply - see {@link #genderDisplayName(Gender, String)}),
-     * use the locale-taking overload instead, or this value ends up mismatched
-     * against the rest of that message's locale. Callers with no single
-     * recipient to localize for (the public API, PlaceholderAPI) use this one.
-     */
     public String genderDisplayName(Gender gender) {
-        return genderRegistry.resolveDisplayName(gender, messages::rawOrNull);
+        CoreState s = this.state;
+        return s.genderRegistry().resolveDisplayName(gender, s.messages()::rawOrNull);
     }
 
     /** {@code player}'s *current* gender's display name - see {@link #genderDisplayName(Gender)}. */
@@ -218,7 +225,8 @@ public final class FlectoneGrowthCore {
 
     /** {@code gender}'s configured display name in {@code locale} (or config.yml's default when {@code locale} is {@code null}/not loaded) - see {@link #genderDisplayName(Gender)}. */
     public String genderDisplayName(Gender gender, String locale) {
-        return genderRegistry.resolveDisplayName(gender, key -> messages.rawOrNull(locale, key));
+        CoreState s = this.state;
+        return s.genderRegistry().resolveDisplayName(gender, key -> s.messages().rawOrNull(locale, key));
     }
 
     /** {@code player}'s *current* gender's display name in {@code locale} - see {@link #genderDisplayName(Gender, String)}. */

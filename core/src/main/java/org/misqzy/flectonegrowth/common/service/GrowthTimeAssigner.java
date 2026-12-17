@@ -26,7 +26,7 @@ public final class GrowthTimeAssigner {
 
     /** Loads (or assigns + persists) the target growth time into {@code profile}. Blocking - call off-thread. */
     public void loadInto(PlayerProfile profile) {
-        loadInto(profile, null);
+        loadInto(profile, null, true);
     }
 
     /**
@@ -35,7 +35,21 @@ public final class GrowthTimeAssigner {
      * {@code growthSeconds()} is null means "fetched, none persisted".
      */
     public void loadInto(PlayerProfile profile, StoredPlayerData stored) {
+        loadInto(profile, stored, true);
+    }
+
+    /**
+     * Loads the target growth time into {@code profile}. When {@code allowPersist} is {@code false}
+     * (e.g. the preceding {@code Storage#loadStoredData} failed due to a transient DB error), no
+     * random time is persisted to storage so real stored data can never be overwritten.
+     */
+    public void loadInto(PlayerProfile profile, StoredPlayerData stored, boolean allowPersist) {
         if (!config.isRangeMode()) {
+            profile.setTargetGrowthSeconds(config.growTimeSeconds());
+            return;
+        }
+
+        if (!allowPersist && stored == null) {
             profile.setTargetGrowthSeconds(config.growTimeSeconds());
             return;
         }
@@ -49,14 +63,18 @@ public final class GrowthTimeAssigner {
 
         long assigned = randomSeconds();
         profile.setTargetGrowthSeconds(assigned);
-        storage.setGrowthTimeSeconds(uuid, assigned);
+        if (allowPersist) {
+            storage.setGrowthTimeSeconds(uuid, assigned);
+        }
     }
 
     private long randomSeconds() {
-        long min = config.growTimeMinSeconds();
-        long max = config.growTimeMaxSeconds();
-        long range = max - min;
-        long chosen = min + (range > 0 ? (long) ThreadLocalRandom.current().nextInt((int) Math.min(range + 1, Integer.MAX_VALUE)) : 0);
-        return chosen;
+        long min = Math.max(0L, config.growTimeMinSeconds());
+        long max = Math.max(min, config.growTimeMaxSeconds());
+        if (max <= min) return min;
+        if (max == Long.MAX_VALUE) {
+            return ThreadLocalRandom.current().nextLong(min, max);
+        }
+        return ThreadLocalRandom.current().nextLong(min, max + 1L);
     }
 }

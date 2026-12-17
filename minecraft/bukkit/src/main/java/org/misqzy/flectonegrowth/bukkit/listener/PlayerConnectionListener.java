@@ -47,7 +47,11 @@ public final class PlayerConnectionListener implements Listener {
         // part of resolving the respawn itself, so re-applying in the same
         // tick can be undone a moment later; scheduling one tick later is
         // what actually sticks on affected server versions.
-        Bukkit.getScheduler().runTask(plugin, () ->
-                growthEngine.applyScale(new BukkitPlayerAdapter(event.getPlayer())));
+        var player = event.getPlayer();
+        if (!plugin.isEnabled()) return;
+        Bukkit.getScheduler().runTask(plugin, () -> {
+            if (!player.isOnline()) return;
+            growthEngine.reapplyIfLoaded(new BukkitPlayerAdapter(player));
+        });
     }
 }

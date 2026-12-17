@@ -81,6 +81,15 @@ public final class FlectoneGrowthPlugin extends JavaPlugin {
         ticker = new GrowthTicker(scheduler, core.growthEngine());
         ticker.start();
 
+        // If the plugin was enabled onto an already-populated server (e.g. /reload or a plugin
+        // manager), load online players now so they don't sit untracked until their next relog.
+        if (!Bukkit.getOnlinePlayers().isEmpty()) {
+            List<PlatformPlayer> online = Bukkit.getOnlinePlayers().stream()
+                    .<PlatformPlayer>map(BukkitPlayerAdapter::new)
+                    .toList();
+            core.growthEngine().refreshAfterReload(online);
+        }
+
         getLogger().info("Enabled v" + BuildVersion.VERSION + " (storage: " + core.storage().type()
                 + ", server: " + serverId + ")");
     }

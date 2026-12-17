@@ -1,5 +1,6 @@
 package org.misqzy.flectonegrowth.common.domain;
 
+import java.util.HashMap;
 import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
@@ -13,12 +14,25 @@ public final class ProfileCache {
         return profiles.computeIfAbsent(uuid, id -> new PlayerProfile(id, defaultGender));
     }
 
+    public void put(UUID uuid, PlayerProfile profile) {
+        profiles.put(uuid, profile);
+    }
+
     public PlayerProfile get(UUID uuid) {
         return profiles.get(uuid);
     }
 
-    public void remove(UUID uuid) {
-        profiles.remove(uuid);
+    public boolean contains(UUID uuid) {
+        return profiles.containsKey(uuid);
+    }
+
+    public PlayerProfile remove(UUID uuid) {
+        return profiles.remove(uuid);
+    }
+
+    /** Snapshot copy of currently cached online profiles (safe for shutdown flushing). */
+    public Map<UUID, PlayerProfile> snapshot() {
+        return new HashMap<>(profiles);
     }
 
     /**

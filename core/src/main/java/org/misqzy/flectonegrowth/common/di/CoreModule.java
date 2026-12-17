@@ -14,6 +14,8 @@ import org.misqzy.flectonegrowth.common.domain.ProfileCache;
 import org.misqzy.flectonegrowth.common.domain.UsernameCache;
 import org.misqzy.flectonegrowth.common.storage.Storage;
 
+import java.util.function.Supplier;
+
 /**
  * Binds the pieces every platform shares. {@link Platform},
  * {@link Scheduler}, {@link NetworkMessenger}
@@ -22,17 +24,17 @@ import org.misqzy.flectonegrowth.common.storage.Storage;
  * for those, since only the platform knows how to implement them.
  *
  * <p>{@link CoreConfig}, {@link Storage} and {@link GenderRegistry} are
- * bound as plain instances handed in at construction time (see
- * {@link FlectoneGrowthCore}) rather than built lazily by Guice, because they
- * are hot-swapped as a unit on {@code /flectonegrowth reload} - Guice's providers would
- * make that swap harder to reason about than a small owning facade class.</p>
+ * provided dynamically via suppliers backed by {@link FlectoneGrowthCore}'s
+ * atomic state snapshot (not {@code @Singleton}), so any injector lookup after
+ * {@code /flectonegrowth reload} sees the current reloaded instances instead of
+ * stale startup objects.</p>
  */
 @RequiredArgsConstructor
 public final class CoreModule extends AbstractModule {
 
-    private final CoreConfig config;
-    private final Storage storage;
-    private final GenderRegistry genderRegistry;
+    private final Supplier<CoreConfig> configSupplier;
+    private final Supplier<Storage> storageSupplier;
+    private final Supplier<GenderRegistry> genderRegistrySupplier;
 
     @Override
     protected void configure() {
@@ -41,20 +43,17 @@ public final class CoreModule extends AbstractModule {
     }
 
     @Provides
-    @Singleton
     CoreConfig provideConfig() {
-        return config;
+        return configSupplier.get();
     }
 
     @Provides
-    @Singleton
     Storage provideStorage() {
-        return storage;
+        return storageSupplier.get();
     }
 
     @Provides
-    @Singleton
     GenderRegistry provideGenderRegistry() {
-        return genderRegistry;
+        return genderRegistrySupplier.get();
     }
 }

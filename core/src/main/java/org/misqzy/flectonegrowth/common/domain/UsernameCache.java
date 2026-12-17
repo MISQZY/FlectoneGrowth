@@ -4,6 +4,8 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.locks.ReadWriteLock;
+import java.util.concurrent.locks.ReentrantReadWriteLock;
 
 /**
  * In-memory hint for username <-> uuid lookups, backing
@@ -15,32 +17,68 @@ import java.util.concurrent.ConcurrentHashMap;
  */
 public final class UsernameCache {
 
+    private static final int MAX_ENTRIES = 10_000;
+
+    private final ReadWriteLock lock = new ReentrantReadWriteLock();
     private final Map<UUID, String> byUuid = new ConcurrentHashMap<>();
     private final Map<String, UUID> byLowerName = new ConcurrentHashMap<>();
 
     public void put(UUID uuid, String username) {
-        String previous = byUuid.put(uuid, username);
-        if (previous != null && !previous.equalsIgnoreCase(username)) {
-            byLowerName.remove(previous.toLowerCase(Locale.ROOT));
+        if (uuid == null || username == null || username.isEmpty()) return;
+        lock.writeLock().lock();
+        try {
+            if (byUuid.size() >= MAX_ENTRIES && !byUuid.containsKey(uuid)) {
+                byUuid.clear();
+                byLowerName.clear();
+            }
+            String previous = byUuid.put(uuid, username);
+            if (previous != null && !previous.equalsIgnoreCase(username)) {
+                byLowerName.remove(previous.toLowerCase(Locale.ROOT), uuid);
+            }
+            byLowerName.put(username.toLowerCase(Locale.ROOT), uuid);
+        } finally {
+            lock.writeLock().unlock();
         }
-        byLowerName.put(username.toLowerCase(Locale.ROOT), uuid);
     }
 
     /** Whether {@code uuid} is already known (and still the owner of the name lookup) under exactly {@code username}. */
     public boolean isCurrent(UUID uuid, String username) {
-        return username.equals(byUuid.get(uuid)) && uuid.equals(byLowerName.get(username.toLowerCase(Locale.ROOT)));
+        if (uuid == null || username == null) return false;
+        lock.readLock().lock();
+        try {
+            return username.equals(byUuid.get(uuid)) && uuid.equals(byLowerName.get(username.toLowerCase(Locale.ROOT)));
+        } finally {
+            lock.readLock().unlock();
+        }
     }
 
     public void clear() {
-        byUuid.clear();
-        byLowerName.clear();
+        lock.writeLock().lock();
+        try {
+            byUuid.clear();
+            byLowerName.clear();
+        } finally {
+            lock.writeLock().unlock();
+        }
     }
 
     public String get(UUID uuid) {
-        return byUuid.get(uuid);
+        if (uuid == null) return null;
+        lock.readLock().lock();
+        try {
+            return byUuid.get(uuid);
+        } finally {
+            lock.readLock().unlock();
+        }
     }
 
     public UUID findUuid(String username) {
-        return username == null ? null : byLowerName.get(username.toLowerCase(Locale.ROOT));
+        if (username == null) return null;
+        lock.readLock().lock();
+        try {
+            return byLowerName.get(username.toLowerCase(Locale.ROOT));
+        } finally {
+            lock.readLock().unlock();
+        }
     }
 }
