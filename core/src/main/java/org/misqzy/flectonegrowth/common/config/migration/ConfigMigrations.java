@@ -129,10 +129,14 @@ public final class ConfigMigrations {
      */
     public static void apply(String resourceName, MappingNode disk, MappingNode bundled,
                               String fromVersion, String toVersion, boolean mergeMissingKeys) {
-        for (ConfigMigrationStep step : STEPS) {
-            if (!step.resourceName().equals(resourceName)) continue;
-            if (VersionComparator.compare(step.targetVersion(), fromVersion) <= 0) continue;
-            if (VersionComparator.compare(step.targetVersion(), toVersion) > 0) continue;
+        List<ConfigMigrationStep> applicable = STEPS.stream()
+                .filter(step -> step.resourceName().equals(resourceName))
+                .filter(step -> VersionComparator.compare(step.targetVersion(), fromVersion) > 0
+                        && VersionComparator.compare(step.targetVersion(), toVersion) <= 0)
+                .sorted((a, b) -> VersionComparator.compare(a.targetVersion(), b.targetVersion()))
+                .toList();
+
+        for (ConfigMigrationStep step : applicable) {
             step.apply(disk);
         }
 

@@ -17,7 +17,9 @@ import java.io.InputStreamReader;
 import java.io.OutputStreamWriter;
 import java.io.File;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.AtomicMoveNotSupportedException;
 import java.nio.file.Files;
+import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
 import java.time.LocalDateTime;
 import java.time.format.DateTimeFormatter;
@@ -107,12 +109,18 @@ public final class ConfigMigrator {
         String onDiskVersion = readVersion(readDisk(configFile));
         if (VersionComparator.compare(onDiskVersion, bundledVersion) >= 0) return;
 
-        boolean allMigrated = migrateOne(MAIN_CONFIG_RESOURCE, onDiskVersion, bundledVersion, true);
+        // Migrate auxiliary resources FIRST so config.yml's version stamp is only bumped
+        // once every other file has migrated cleanly; otherwise a partial failure would
+        // leave config.yml at bundledVersion and skip retrying on the next startup.
+        boolean auxiliariesMigrated = true;
         for (String resource : LOCALIZATION_RESOURCES) {
-            allMigrated &= migrateOne(resource, onDiskVersion, bundledVersion, true);
+            auxiliariesMigrated &= migrateOne(resource, onDiskVersion, bundledVersion, true, true);
         }
-        allMigrated &= migrateOne(GENDER_RESOURCE, onDiskVersion, bundledVersion, false);
-        allMigrated &= migrateOne(INTEGRATIONS_RESOURCE, onDiskVersion, bundledVersion, true);
+        auxiliariesMigrated &= migrateOne(GENDER_RESOURCE, onDiskVersion, bundledVersion, false, true);
+        auxiliariesMigrated &= migrateOne(INTEGRATIONS_RESOURCE, onDiskVersion, bundledVersion, true, true);
+
+        boolean allMigrated = auxiliariesMigrated
+                && migrateOne(MAIN_CONFIG_RESOURCE, onDiskVersion, bundledVersion, true, true);
 
         if (allMigrated) {
             plugin.getLogger().info("Configs migrated " + onDiskVersion + " -> " + bundledVersion + " (backups in " + BACKUP_FOLDER + "/).");
@@ -122,8 +130,9 @@ public final class ConfigMigrator {
         }
     }
 
-    /** @return {@code false} only if a backup was attempted but failed, aborting this file's migration - {@code true} for a successful migration or a legitimate no-op (missing/unparseable file). */
-    private boolean migrateOne(String resourceName, String fromVersion, String toVersion, boolean mergeMissingKeys) {
+    /** @return {@code true} if migrated cleanly or no-op (missing file); {@code false} if backup, parse, or write failed. */
+    private boolean migrateOne(String resourceName, String fromVersion, String toVersion,
+                               boolean mergeMissingKeys, boolean stampVersion) {
         File target = new File(plugin.getDataFolder(), resourceName);
         if (!target.exists()) return true;
 
@@ -131,18 +140,14 @@ public final class ConfigMigrator {
         if (bundled == null) return true; // not actually bundled under this name - nothing to migrate against
 
         MappingNode disk = readDisk(target);
-        if (disk == null) return true; // empty/unparseable on-disk file - leave it alone rather than guessing
+        if (disk == null) return false; // empty/unparseable on-disk file - do not claim migration completed
 
         if (!backup(target)) {
-            // Without a successful backup, rewriting this file destructively would contradict the
-            // "every file was backed up first" promise logged at the end of migrateIfNeeded() - and
-            // leave the admin with no way back if the migration itself does something unwanted.
-            // Leave it untouched; it'll simply be retried (and re-attempt the backup) on next startup.
             plugin.getLogger().severe("Skipping migration of " + resourceName + " - backup failed, refusing to rewrite it without one.");
             return false;
         }
         ConfigMigrations.apply(resourceName, disk, bundled, fromVersion, toVersion, mergeMissingKeys);
-        if (MAIN_CONFIG_RESOURCE.equals(resourceName)) {
+        if (stampVersion && MAIN_CONFIG_RESOURCE.equals(resourceName)) {
             YamlNodeOps.putScalarString(disk, "version", toVersion);
         }
         return write(target, disk);
@@ -190,10 +195,10 @@ public final class ConfigMigrator {
     /** @return {@code true} if {@code target} was successfully copied to its backup path under {@link #BACKUP_FOLDER}. */
     private boolean backup(File target) {
         File folder = backupFolder();
-        File backup = new File(folder, target.getName() + ".backup_" + LocalDateTime.now().format(BACKUP_TIMESTAMP));
         try {
             Files.createDirectories(folder.toPath());
-            Files.copy(target.toPath(), backup.toPath(), StandardCopyOption.REPLACE_EXISTING);
+            File backup = uniqueBackupTarget(target.getName() + ".backup_" + LocalDateTime.now().format(BACKUP_TIMESTAMP));
+            Files.copy(target.toPath(), backup.toPath());
             return true;
         } catch (IOException e) {
             plugin.getLogger().severe("Failed to back up " + target.getName() + " before migration: " + e.getMessage());
@@ -249,19 +254,28 @@ public final class ConfigMigrator {
      * successfully" even though this file's content on disk never actually changed.
      */
     private boolean write(File target, MappingNode content) {
-        File tmp = new File(target.getParentFile(), target.getName() + ".tmp");
+        Path tmp = null;
         try {
-            try (OutputStreamWriter out = new OutputStreamWriter(Files.newOutputStream(tmp.toPath()), StandardCharsets.UTF_8)) {
+            Path parent = target.getParentFile().toPath();
+            Files.createDirectories(parent);
+            tmp = Files.createTempFile(parent, target.getName() + ".", ".tmp");
+            try (OutputStreamWriter out = new OutputStreamWriter(Files.newOutputStream(tmp), StandardCharsets.UTF_8)) {
                 serializer.serialize(content, out);
             }
-            Files.move(tmp.toPath(), target.toPath(), StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
+            try {
+                Files.move(tmp, target.toPath(), StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
+            } catch (AtomicMoveNotSupportedException e) {
+                Files.move(tmp, target.toPath(), StandardCopyOption.REPLACE_EXISTING);
+            }
             return true;
         } catch (IOException e) {
             plugin.getLogger().severe("Failed to write migrated " + target.getName() + ": " + e.getMessage());
-            try {
-                Files.deleteIfExists(tmp.toPath());
-            } catch (IOException cleanupFailure) {
-                plugin.getLogger().warning("Also failed to clean up leftover " + tmp.getName() + ": " + cleanupFailure.getMessage());
+            if (tmp != null) {
+                try {
+                    Files.deleteIfExists(tmp);
+                } catch (IOException cleanupFailure) {
+                    plugin.getLogger().warning("Also failed to clean up leftover " + tmp.getFileName() + ": " + cleanupFailure.getMessage());
+                }
             }
             return false;
         }

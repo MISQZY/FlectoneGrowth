@@ -2,6 +2,7 @@ package org.misqzy.flectonegrowth.bukkit.integration;
 
 import net.flectone.pulse.file.FileFacade;
 import org.bukkit.plugin.java.JavaPlugin;
+import org.misqzy.flectonegrowth.bukkit.config.ServerIdProvisioner;
 import org.misqzy.flectonegrowth.common.config.ConfigView;
 
 /**
@@ -32,10 +33,11 @@ public final class FlectonePulseServerIdResolver {
         } catch (RuntimeException | LinkageError e) {
             return fallback;
         }
-        if (serverId == null || serverId.isBlank()) return fallback;
+        String sanitized = ServerIdProvisioner.sanitize(serverId);
+        if (sanitized.isEmpty()) return fallback;
 
-        plugin.getLogger().fine("Using FlectonePulse's server id \"" + serverId + "\" instead of the one in config.yml.");
-        return serverId;
+        plugin.getLogger().fine("Using FlectonePulse's server id \"" + sanitized + "\" instead of the one in config.yml.");
+        return sanitized;
     }
 
     /** Package-private for {@link FlectonePulseHealthCheck}; callers must guard LinkageError. */

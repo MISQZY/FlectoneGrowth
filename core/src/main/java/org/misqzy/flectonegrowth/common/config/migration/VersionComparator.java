@@ -2,29 +2,22 @@ package org.misqzy.flectonegrowth.common.config.migration;
 
 /**
  * Compares dotted-numeric version strings (e.g. {@code "0.1.1"} vs
- * {@code "0.1.10"}) segment by segment, numerically rather than lexically -
- * a plain {@code String.compareTo} would rank {@code "0.1.10"} before
- * {@code "0.1.2"}. Needed now that {@code config.yml}'s {@code version} is
- * the plugin's real semver (see {@link ConfigMigrations}) rather than a
- * simple incrementing integer.
+ * {@code "0.1.10"}) segment by segment, numerically rather than lexically.
  *
- * <p>Missing trailing segments compare as {@code 0} (so {@code "0.1"} equals
- * {@code "0.1.0"}), and a non-numeric segment also compares as {@code 0}
- * rather than throwing - malformed input degrades gracefully instead of
- * crashing a plugin reload.</p>
- *
- * <p>Public (not package-private) because each platform module's
- * {@code ConfigMigrator} needs it too, for the same on-disk-vs-bundled
- * {@code version} comparison this class already does for
- * {@link ConfigMigrationStep} ranges.</p>
+ * <p>Null degrades to {@code "0.0.0"}, a leading {@code v}/{@code V} is
+ * ignored, missing trailing segments compare as {@code 0}, pre-release/build
+ * suffixes after {@code -} or {@code +} are stripped before parsing the
+ * numeric segment (so {@code "0.3.1-SNAPSHOT"} compares as {@code 0.3.1} and
+ * triggers {@code 0.3.1} migrations), and non-numeric or negative segments
+ * degrade to {@code 0}.</p>
  */
 public final class VersionComparator {
 
     private VersionComparator() {}
 
     public static int compare(String a, String b) {
-        String[] partsA = a.split("\\.");
-        String[] partsB = b.split("\\.");
+        String[] partsA = normalize(a).split("\\.");
+        String[] partsB = normalize(b).split("\\.");
         int length = Math.max(partsA.length, partsB.length);
 
         for (int i = 0; i < length; i++) {
@@ -36,9 +29,31 @@ public final class VersionComparator {
         return 0;
     }
 
+    private static String normalize(String version) {
+        if (version == null) return "0";
+        String trimmed = version.trim();
+        if (trimmed.length() > 1 && (trimmed.charAt(0) == 'v' || trimmed.charAt(0) == 'V')
+                && Character.isDigit(trimmed.charAt(1))) {
+            trimmed = trimmed.substring(1);
+        }
+        int suffix = indexOfSuffix(trimmed);
+        return suffix >= 0 ? trimmed.substring(0, suffix) : trimmed;
+    }
+
+    private static int indexOfSuffix(String s) {
+        int dash = s.indexOf('-');
+        int plus = s.indexOf('+');
+        if (dash < 0) return plus;
+        if (plus < 0) return dash;
+        return Math.min(dash, plus);
+    }
+
     private static int parseSegment(String segment) {
+        String trimmed = segment.trim();
+        if (trimmed.isEmpty()) return 0;
         try {
-            return Integer.parseInt(segment.trim());
+            int value = Integer.parseInt(trimmed);
+            return Math.max(0, value);
         } catch (NumberFormatException e) {
             return 0;
         }

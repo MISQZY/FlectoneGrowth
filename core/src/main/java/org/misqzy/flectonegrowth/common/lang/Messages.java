@@ -86,8 +86,15 @@ public final class Messages {
      */
     public Messages(Map<String, ConfigView> locales, String defaultLocale,
                      String primaryColor, String secondaryColor, Supplier<Map<Integer, String>> fcolors) {
-        this.locales = Map.copyOf(locales);
-        this.defaultLocale = defaultLocale;
+        Map<String, ConfigView> ordered = new java.util.LinkedHashMap<>();
+        if (locales != null) {
+            locales.forEach((k, v) -> {
+                if (k != null && v != null) ordered.put(k.trim().toLowerCase(Locale.ROOT), v);
+            });
+        }
+        this.locales = java.util.Collections.unmodifiableMap(ordered);
+        String normalizedDefault = defaultLocale == null ? "en" : defaultLocale.trim().toLowerCase(Locale.ROOT);
+        this.defaultLocale = normalizedDefault.isEmpty() ? "en" : normalizedDefault;
         this.primaryColor = primaryColor;
         this.secondaryColor = secondaryColor;
         this.fcolors = fcolors != null ? fcolors : Map::of;
@@ -95,15 +102,20 @@ public final class Messages {
 
     /** Whether {@code locale} has its own loaded translation file - callers deciding what to resolve a client locale down to should check this first, since {@link #data(String)} silently falls back to {@link #defaultLocale} otherwise. */
     public boolean hasLocale(String locale) {
-        return locale != null && locales.containsKey(locale);
+        return locale != null && locales.containsKey(locale.trim().toLowerCase(Locale.ROOT));
     }
 
     private ConfigView data(String locale) {
-        ConfigView view = locale != null ? locales.get(locale) : null;
-        if (view != null) return view;
+        if (locale != null) {
+            ConfigView view = locales.get(locale.trim().toLowerCase(Locale.ROOT));
+            if (view != null) return view;
+        }
 
         ConfigView fallback = locales.get(defaultLocale);
         if (fallback != null) return fallback;
+
+        ConfigView english = locales.get("en");
+        if (english != null) return english;
 
         return locales.isEmpty() ? EMPTY_VIEW : locales.values().iterator().next();
     }
@@ -113,7 +125,7 @@ public final class Messages {
     }
 
     public String raw(String locale, String key) {
-        String value = data(locale).getString(key, null);
+        String value = rawOrNull(locale, key);
         return value != null ? value : "<red>Missing message: " + key + "</red>";
     }
 
@@ -122,7 +134,25 @@ public final class Messages {
         return rawOrNull(defaultLocale, key);
     }
 
+    /** Cascading lookup: requested locale -> configured default locale -> bundled English -> first loaded locale. */
     public String rawOrNull(String locale, String key) {
+        if (locale != null) {
+            ConfigView requested = locales.get(locale.trim().toLowerCase(Locale.ROOT));
+            if (requested != null) {
+                String value = requested.getString(key, null);
+                if (value != null) return value;
+            }
+        }
+        ConfigView defView = locales.get(defaultLocale);
+        if (defView != null) {
+            String value = defView.getString(key, null);
+            if (value != null) return value;
+        }
+        ConfigView enView = locales.get("en");
+        if (enView != null && enView != defView) {
+            String value = enView.getString(key, null);
+            if (value != null) return value;
+        }
         return data(locale).getString(key, null);
     }
 
@@ -226,7 +256,8 @@ public final class Messages {
             boolean esc = c == '\\'
                     || (!inArg && c == '<')
                     || (inArg && reparsed && c == '<')
-                    || (inArg && quote != 0 && c == quote);
+                    || (inArg && quote != 0 && c == quote)
+                    || (inArg && quote == 0 && (c == '>' || c == ':' || c == '<' || c == '\'' || c == '"'));
             if (esc) sb.append('\\');
             sb.append(c);
         }
@@ -393,7 +424,7 @@ public final class Messages {
         String name = (colon < 0 ? body : body.substring(0, colon)).trim().toLowerCase(Locale.ROOT);
         String arg = colon < 0 ? null : body.substring(colon + 1).trim();
 
-        if (!closing) {
+        if (!closing && arg == null) {
             String value = ctx.templates.get(name);
             if (value != null) return escapeLiteral(value, argTag != null, "hover".equals(argTag), quote);
         }

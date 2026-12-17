@@ -5,6 +5,7 @@ import lombok.experimental.Accessors;
 import org.misqzy.flectonegrowth.common.storage.StorageType;
 
 import java.util.Locale;
+import java.util.logging.Logger;
 
 /**
  * Immutable snapshot of everything the growth engine needs from config.yml.
@@ -58,25 +59,30 @@ public final class CoreConfig {
 
     private final boolean updateCheckerEnabled;
 
+    private static final Logger CONFIG_LOGGER = Logger.getLogger("FlectoneGrowth");
+
     public CoreConfig(ConfigView cfg) {
-        this.version = cfg.getString("version", "0.0.0");
-        this.minScale = cfg.getDouble("scale.min", 0.3);
-        this.maxScale = cfg.getDouble("scale.max", 1.0);
-        this.locale = cfg.getString("locale", "en");
+        this.version = cfg.getString("version", "0.0.0").trim();
+        this.minScale = sanitizePositive(cfg.getDouble("scale.min", 0.3), 0.3);
+        this.maxScale = sanitizePositive(cfg.getDouble("scale.max", 1.0), 1.0);
+        String rawLocale = cfg.getString("locale", "en").trim().toLowerCase(Locale.ROOT);
+        this.locale = rawLocale.isEmpty() ? "en" : rawLocale;
         this.primaryColor = cfg.getString("colors.primary", "gold");
         this.secondaryColor = cfg.getString("colors.secondary", "yellow");
 
-        this.growTimeSeconds = cfg.getInt("growth.time-minutes", 2880) * 60L;
-        this.growTimeMinSeconds = cfg.getInt("growth.time-min-minutes", 0) * 60L;
-        this.growTimeMaxSeconds = cfg.getInt("growth.time-max-minutes", 0) * 60L;
+        this.growTimeSeconds = Math.max(0L, cfg.getInt("growth.time-minutes", 2880)) * 60L;
+        this.growTimeMinSeconds = Math.max(0L, cfg.getInt("growth.time-min-minutes", 0)) * 60L;
+        this.growTimeMaxSeconds = Math.max(0L, cfg.getInt("growth.time-max-minutes", 0)) * 60L;
         this.autoGrowth = cfg.getBoolean("growth.auto-growth", true);
-        this.growthUpdateIntervalSeconds = cfg.getDouble("growth.update-interval-seconds", 5.0);
+        this.growthUpdateIntervalSeconds = sanitizePositive(cfg.getDouble("growth.update-interval-seconds", 5.0), 5.0);
         this.pauseWhenBoxedIn = cfg.getBoolean("growth.pause-when-boxed-in", true);
 
+        String rawStorageType = cfg.getString("storage.type", "H2").trim();
         StorageType parsedType;
         try {
-            parsedType = StorageType.valueOf(cfg.getString("storage.type", "H2").toUpperCase(Locale.ROOT));
+            parsedType = StorageType.valueOf(rawStorageType.toUpperCase(Locale.ROOT));
         } catch (IllegalArgumentException e) {
+            CONFIG_LOGGER.warning("Unknown storage.type '" + rawStorageType + "' in config.yml; falling back to H2.");
             parsedType = StorageType.H2;
         }
         this.storageType = parsedType;
@@ -121,6 +127,10 @@ public final class CoreConfig {
 
     public boolean isRangeMode() {
         return growTimeMinSeconds > 0 && growTimeMaxSeconds > growTimeMinSeconds;
+    }
+
+    private static double sanitizePositive(double value, double fallback) {
+        return Double.isFinite(value) && value > 0.0 ? value : fallback;
     }
 
     // network.server is deliberately not parsed here: the actual identifier

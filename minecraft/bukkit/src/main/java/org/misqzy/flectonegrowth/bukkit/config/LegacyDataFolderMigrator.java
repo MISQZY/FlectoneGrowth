@@ -4,6 +4,8 @@ import lombok.RequiredArgsConstructor;
 import org.bukkit.plugin.java.JavaPlugin;
 
 import java.io.File;
+import java.io.IOException;
+import java.nio.file.Files;
 import java.util.logging.Logger;
 
 /**
@@ -41,11 +43,12 @@ public final class LegacyDataFolderMigrator {
         if (!legacyFolder.isDirectory()) return;
 
         Logger logger = plugin.getLogger();
-        if (legacyFolder.renameTo(dataFolder)) {
+        try {
+            Files.move(legacyFolder.toPath(), dataFolder.toPath());
             logger.info("Renamed data folder '" + LEGACY_FOLDER_NAME + "' to '" + dataFolder.getName() + "'");
-        } else {
-            logger.warning("Could not rename legacy data folder '" + LEGACY_FOLDER_NAME + "'; rename it to '"
-                    + dataFolder.getName() + "' manually or the plugin starts with empty data");
+        } catch (IOException e) {
+            logger.warning("Could not rename legacy data folder '" + LEGACY_FOLDER_NAME + "' (" + e.getMessage()
+                    + "); rename it to '" + dataFolder.getName() + "' manually or the plugin starts with empty data");
         }
     }
 }

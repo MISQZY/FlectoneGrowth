@@ -57,6 +57,8 @@ public final class FlectoneGrowthPlugin extends JavaPlugin {
      * loaded at {@link #onEnable()}. Updated here and in {@link #reload}.
      */
     private volatile ConfigView integrationsConfig;
+    /** Serializes the whole reload pipeline (install/migrate/load/core.reload) so concurrent /fg reload cannot race on disk. */
+    private final Object pluginReloadLock = new Object();
 
     @Override
     public void onEnable() {
@@ -184,22 +186,24 @@ public final class FlectoneGrowthPlugin extends JavaPlugin {
      * was no user-facing signal of that either.</p>
      */
     public void reload(LongConsumer onSuccess, Runnable onFailure) {
-        long startedAt = System.currentTimeMillis();
+        long startedNanos = System.nanoTime();
         scheduler.runAsync(() -> {
-            try {
-                new ResourceInstaller(this).installDefaults();
-                new ConfigMigrator(this).migrateIfNeeded();
+            synchronized (pluginReloadLock) {
+                try {
+                    new ResourceInstaller(this).installDefaults();
+                    new ConfigMigrator(this).migrateIfNeeded();
 
-                ConfigView mainConfig = loadConfig("config.yml");
-                ConfigView newIntegrationsConfig = loadConfig("integrations.yml");
-                core.reload(new ConfigBundle(mainConfig, loadConfig("gender.yml"), loadAllMessages(), newIntegrationsConfig,
-                        () -> FlectonePulseColorResolver.resolveDefaultColors(newIntegrationsConfig)));
-                this.integrationsConfig = newIntegrationsConfig;
-                FlectonePulseHealthCheck.logSummary(this, newIntegrationsConfig, serverId);
-            } catch (RuntimeException e) {
-                getLogger().severe("Reload failed, keeping the previous configuration: " + org.misqzy.flectonegrowth.common.log.PluginLog.describe(e));
-                if (onFailure != null) scheduler.runSync(onFailure);
-                return;
+                    ConfigView mainConfig = loadConfig("config.yml");
+                    ConfigView newIntegrationsConfig = loadConfig("integrations.yml");
+                    core.reload(new ConfigBundle(mainConfig, loadConfig("gender.yml"), loadAllMessages(), newIntegrationsConfig,
+                            () -> FlectonePulseColorResolver.resolveDefaultColors(newIntegrationsConfig)));
+                    this.integrationsConfig = newIntegrationsConfig;
+                    FlectonePulseHealthCheck.logSummary(this, newIntegrationsConfig, serverId);
+                } catch (RuntimeException e) {
+                    getLogger().severe("Reload failed, keeping the previous configuration: " + org.misqzy.flectonegrowth.common.log.PluginLog.describe(e));
+                    if (onFailure != null) scheduler.runSync(onFailure);
+                    return;
+                }
             }
 
             scheduler.runSync(() -> {
@@ -211,7 +215,8 @@ public final class FlectoneGrowthPlugin extends JavaPlugin {
                         .toList();
                 core.growthEngine().refreshAfterReload(online);
 
-                if (onSuccess != null) onSuccess.accept(System.currentTimeMillis() - startedAt);
+                long elapsedMillis = Math.max(0L, (System.nanoTime() - startedNanos) / 1_000_000L);
+                if (onSuccess != null) onSuccess.accept(elapsedMillis);
             });
         });
     }
@@ -284,14 +289,21 @@ public final class FlectoneGrowthPlugin extends JavaPlugin {
         File dir = new File(getDataFolder(), "localizations");
 
         File enFile = new File(dir, "messages_en.yml");
-        if (enFile.exists()) byLocale.put("en", YamlFileLoader.load(enFile));
+        if (enFile.isFile()) byLocale.put("en", YamlFileLoader.load(enFile));
 
         File[] files = dir.listFiles((d, name) -> name.startsWith("messages_") && name.endsWith(".yml"));
         if (files != null) {
             for (File file : files) {
+                if (!file.isFile()) continue;
                 String name = file.getName();
-                String code = name.substring("messages_".length(), name.length() - ".yml".length()).toLowerCase(Locale.ROOT);
-                byLocale.putIfAbsent(code, YamlFileLoader.load(file));
+                String code = name.substring("messages_".length(), name.length() - ".yml".length()).trim().toLowerCase(Locale.ROOT);
+                if (code.isEmpty() || byLocale.containsKey(code)) continue;
+                try {
+                    byLocale.put(code, YamlFileLoader.load(file));
+                } catch (RuntimeException e) {
+                    if ("ru".equals(code) || "en".equals(code)) throw e;
+                    getLogger().warning("Skipping malformed custom localization " + name + ": " + e.getMessage());
+                }
             }
         }
         return byLocale;

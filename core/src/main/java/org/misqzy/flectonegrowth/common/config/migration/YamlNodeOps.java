@@ -118,7 +118,23 @@ public final class YamlNodeOps {
     }
 
     private static ScalarNode scalar(Tag tag, String value) {
-        return new ScalarNode(tag, value, null, null, DumperOptions.ScalarStyle.PLAIN);
+        DumperOptions.ScalarStyle style = DumperOptions.ScalarStyle.PLAIN;
+        if (Tag.STR.equals(tag) && needsQuotes(value)) {
+            style = DumperOptions.ScalarStyle.SINGLE_QUOTED;
+        }
+        return new ScalarNode(tag, value, null, null, style);
+    }
+
+    private static boolean needsQuotes(String value) {
+        if (value == null || value.isEmpty()) return true;
+        String lower = value.toLowerCase(java.util.Locale.ROOT);
+        if (lower.equals("true") || lower.equals("false") || lower.equals("null") || lower.equals("~")
+                || lower.equals("yes") || lower.equals("no") || lower.equals("on") || lower.equals("off")) {
+            return true;
+        }
+        char first = value.charAt(0);
+        return Character.isDigit(first) || first == '-' || first == '+' || first == '.' || first == '!'
+                || first == '@' || first == '#' || first == ':' || first == '\'' || first == '"';
     }
 
     private static String scalarValue(Node node) {

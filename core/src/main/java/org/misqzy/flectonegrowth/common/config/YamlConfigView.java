@@ -38,31 +38,63 @@ public final class YamlConfigView implements ConfigView {
     @Override
     public String getString(String path, String def) {
         Object v = resolve(path);
-        return v != null ? String.valueOf(v) : def;
+        if (v == null || v instanceof Map<?, ?> || v instanceof List<?>) return def;
+        return String.valueOf(v);
     }
 
     @Override
     public int getInt(String path, int def) {
         Object v = resolve(path);
-        return v instanceof Number n ? n.intValue() : def;
+        if (v instanceof Number n) return n.intValue();
+        if (v instanceof String s) {
+            try {
+                return Integer.parseInt(s.trim());
+            } catch (NumberFormatException ignored) {
+                return def;
+            }
+        }
+        return def;
     }
 
     @Override
     public long getLong(String path, long def) {
         Object v = resolve(path);
-        return v instanceof Number n ? n.longValue() : def;
+        if (v instanceof Number n) return n.longValue();
+        if (v instanceof String s) {
+            try {
+                return Long.parseLong(s.trim());
+            } catch (NumberFormatException ignored) {
+                return def;
+            }
+        }
+        return def;
     }
 
     @Override
     public double getDouble(String path, double def) {
         Object v = resolve(path);
-        return v instanceof Number n ? n.doubleValue() : def;
+        if (v instanceof Number n) return n.doubleValue();
+        if (v instanceof String s) {
+            try {
+                double parsed = Double.parseDouble(s.trim());
+                return Double.isFinite(parsed) ? parsed : def;
+            } catch (NumberFormatException ignored) {
+                return def;
+            }
+        }
+        return def;
     }
 
     @Override
     public boolean getBoolean(String path, boolean def) {
         Object v = resolve(path);
-        return v instanceof Boolean b ? b : def;
+        if (v instanceof Boolean b) return b;
+        if (v instanceof String s) {
+            String trimmed = s.trim();
+            if ("true".equalsIgnoreCase(trimmed)) return true;
+            if ("false".equalsIgnoreCase(trimmed)) return false;
+        }
+        return def;
     }
 
     @Override
@@ -71,7 +103,9 @@ public final class YamlConfigView implements ConfigView {
         Object v = resolve(path);
         if (!(v instanceof List<?> list)) return List.of();
         List<String> out = new ArrayList<>(list.size());
-        for (Object o : list) out.add(String.valueOf(o));
+        for (Object o : list) {
+            if (o != null) out.add(String.valueOf(o));
+        }
         return out;
     }
 

@@ -18,7 +18,7 @@ public final class TimeFormatter {
      * @param locale a specific recipient's locale, or {@code null} for {@code messages}' configured default - see {@link Messages#raw(String, String)}.
      */
     public static String formatMillis(long millis, Messages messages, String locale) {
-        return String.format(Locale.US, "%.3f", millis / 1000.0) + messages.raw(locale, "time.seconds");
+        return String.format(Locale.US, "%.3f", Math.max(0L, millis) / 1000.0) + messages.raw(locale, "time.seconds");
     }
 
     /** Renders in {@code messages}' configured default locale - see {@link #format(long, Messages, String)} for a specific recipient's own locale. */
