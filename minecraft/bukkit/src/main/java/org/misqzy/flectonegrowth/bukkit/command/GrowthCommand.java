@@ -56,7 +56,7 @@ public final class GrowthCommand {
     @Command("growth summary <target>")
     @CommandDescription("View another player's growth summary.")
     @Permission("flectonegrowth.info.others")
-    public void summaryOthers(CommandSender sender, @Argument("target") String targetName) {
+    public void summaryOthers(CommandSender sender, @Argument(value = "target", suggestions = "online-players") String targetName) {
         resolveTarget(sender, targetName, this::showSummary);
     }
 
@@ -70,7 +70,7 @@ public final class GrowthCommand {
     @Command("growth height <target>")
     @CommandDescription("View another player's height info.")
     @Permission("flectonegrowth.info.others")
-    public void heightOthers(CommandSender sender, @Argument("target") String targetName) {
+    public void heightOthers(CommandSender sender, @Argument(value = "target", suggestions = "online-players") String targetName) {
         resolveTarget(sender, targetName, this::showHeight);
     }
 
@@ -84,19 +84,10 @@ public final class GrowthCommand {
     @Command("growth gender <target>")
     @CommandDescription("View another player's gender info.")
     @Permission("flectonegrowth.info.others")
-    public void genderOthers(CommandSender sender, @Argument("target") String targetName) {
+    public void genderOthers(CommandSender sender, @Argument(value = "target", suggestions = "online-players") String targetName) {
         resolveTarget(sender, targetName, this::showGender);
     }
 
-    /**
-     * Resolves {@code targetName} to a {@link TargetView} and hands it to
-     * {@code onResolved} - {@link Bukkit#getPlayerExact} first (exact match,
-     * same as Cloud-bukkit's own {@code Player} argument parser would use),
-     * falling back to an async, DB-backed lookup for a currently-offline
-     * player. Mirrors {@code MigrateCommand}'s own online-check/async-fallback
-     * shape (this project's existing precedent for hopping off/onto the main
-     * thread from a Bukkit command).
-     */
     private void resolveTarget(CommandSender sender, String targetName, BiConsumer<CommandSender, TargetView> onResolved) {
         Player online = Bukkit.getPlayerExact(targetName);
         if (online != null) {
@@ -104,18 +95,44 @@ public final class GrowthCommand {
             return;
         }
 
-        Bukkit.getScheduler().runTaskAsynchronously(plugin, () -> {
-            GrowthEngine engine = core.growthEngine();
-            UUID uuid = engine.resolveUuidByUsername(targetName);
-            if (uuid == null) {
-                Bukkit.getScheduler().runTask(plugin, () ->
-                        FlectoneGrowthMessages.send(core, sender, "growth-info.unknown-player", Map.of("player", targetName)));
-                return;
-            }
+        java.io.File statsDir = MigrateCommand.primaryStatsDir();
+        org.misqzy.flectonegrowth.common.platform.Scheduler scheduler =
+                core.injector().getInstance(org.misqzy.flectonegrowth.common.platform.Scheduler.class);
+        scheduler.runAsync(() -> {
+            try {
+                GrowthEngine engine = core.growthEngine();
+                UUID uuid = engine.resolveUuidByUsername(targetName);
+                if (uuid == null) {
+                    scheduler.runSync(() -> {
+                        if (!(sender instanceof Player p) || p.isOnline()) {
+                            FlectoneGrowthMessages.send(core, sender, "growth-info.unknown-player", Map.of("player", targetName));
+                        }
+                    });
+                    return;
+                }
 
-            OfflineProfile profile = engine.loadOffline(uuid);
-            TargetView view = offlineView(targetName, profile);
-            Bukkit.getScheduler().runTask(plugin, () -> onResolved.accept(sender, view));
+                OfflineProfile profile = engine.loadOffline(uuid);
+                if (!core.config().networkSyncEnabled() && profile.playedSeconds() == 0L) {
+                    long vanillaSeconds = MigrateCommand.readOfflinePlaytimeSeconds(statsDir, uuid);
+                    if (vanillaSeconds > 0L) {
+                        profile = new OfflineProfile(profile.gender(), profile.customScale(),
+                                profile.targetGrowthSeconds(), vanillaSeconds);
+                    }
+                }
+                TargetView view = offlineView(targetName, profile);
+                scheduler.runSync(() -> {
+                    if (!(sender instanceof Player p) || p.isOnline()) {
+                        onResolved.accept(sender, view);
+                    }
+                });
+            } catch (RuntimeException e) {
+                org.misqzy.flectonegrowth.common.log.PluginLog.error(plugin.getLogger(), "Offline growth lookup", e);
+                scheduler.runSync(() -> {
+                    if (!(sender instanceof Player p) || p.isOnline()) {
+                        FlectoneGrowthMessages.send(core, sender, "command.error");
+                    }
+                });
+            }
         });
     }
 
@@ -161,7 +178,7 @@ public final class GrowthCommand {
 
         if (view.atMaxGrowth()) {
             lines.add(new Line("growth-info.max-reached"));
-        } else {
+        } else if (!view.hasCustomScale()) {
             lines.add(new Line("growth-info.remaining", Map.of(
                     "time", TimeFormatter.format(view.secondsRemaining(), core.messages(), locale))));
         }
@@ -171,15 +188,15 @@ public final class GrowthCommand {
         GrowthEngine engine = core.growthEngine();
         BukkitPlayerAdapter target = new BukkitPlayerAdapter(targetPlayer);
         return new TargetView(targetPlayer.getName(), engine.effectiveScale(target), engine.genderOf(target),
-                engine.isAtMaxGrowth(target), engine.secondsUntilFullGrowth(target));
+                engine.isAtMaxGrowth(target), engine.hasCustomScale(target), engine.secondsUntilFullGrowth(target));
     }
 
     private TargetView offlineView(String name, OfflineProfile profile) {
         GrowthEngine engine = core.growthEngine();
         return new TargetView(name, engine.effectiveScale(profile), profile.gender(),
-                engine.isAtMaxGrowth(profile), engine.secondsUntilFullGrowth(profile));
+                engine.isAtMaxGrowth(profile), profile.hasCustomScale(), engine.secondsUntilFullGrowth(profile));
     }
 
-    /** Uniform view over either a live online {@link Player} or a one-shot {@link OfflineProfile} - lets every {@code addXxx}/{@code showXxx} method above stay agnostic to which one it came from. {@code gender} stays a raw {@link Gender} rather than a pre-rendered display string, since that still needs to be resolved against the sender's own locale at render time (see {@link #addGender}). */
-    private record TargetView(String name, double heightValue, Gender gender, boolean atMaxGrowth, long secondsRemaining) {}
+    /** Uniform view over either a live online {@link Player} or a one-shot {@link OfflineProfile}. */
+    private record TargetView(String name, double heightValue, Gender gender, boolean atMaxGrowth, boolean hasCustomScale, long secondsRemaining) {}
 }

@@ -114,6 +114,7 @@ public final class FlectoneGrowthPlugin extends JavaPlugin {
         runSafe("stopping growth ticker", () -> {
             if (ticker != null) ticker.stop();
         });
+        runSafe("clearing growth block cache", GrowthBlockCache::clear);
         runSafe("unregistering PlaceholderAPI expansion", () -> {
             if (placeholderBridge != null) {
                 placeholderBridge.unregister();
@@ -207,6 +208,7 @@ public final class FlectoneGrowthPlugin extends JavaPlugin {
             }
 
             scheduler.runSync(() -> {
+                GrowthBlockCache.clear();
                 syncPlaceholderRegistration();
                 if (ticker != null) ticker.restart();
 

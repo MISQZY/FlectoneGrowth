@@ -74,13 +74,18 @@ public final class HeightCommand {
         GrowthEngine engine = core.growthEngine();
         BukkitPlayerAdapter target = new BukkitPlayerAdapter(targetPlayer);
         double scale = ScaleMath.fromMeters(value);
+        String locale = FlectoneGrowthMessages.resolveLocale(core, sender);
+        String unit = core.messages().heightUnit(locale);
         engine.setCustomScale(target, scale,
                 applied -> FlectoneGrowthMessages.send(core, sender, "height.set", Map.of(
                         "player", targetPlayer.getName(),
-                        "value", ScaleMath.formatValue(applied))),
+                        "value", ScaleMath.formatValue(applied),
+                        "unit", unit)),
                 () -> FlectoneGrowthMessages.send(core, sender, "height.invalid", Map.of(
                         "min", ScaleMath.formatValue(engine.minScale()),
-                        "max", ScaleMath.formatValue(engine.maxScaleFor(target)))));
+                        "max", ScaleMath.formatValue(engine.maxScaleFor(target)),
+                        "unit", unit)),
+                () -> FlectoneGrowthMessages.send(core, sender, "height.set-failed"));
     }
 
     private void remove(CommandSender sender, Player targetPlayer) {

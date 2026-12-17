@@ -21,6 +21,11 @@ public interface PlatformPlayer {
 
     boolean hasPermission(String permission);
 
+    /** Client locale tag (e.g. {@code "ru_ru"} or {@code "en_us"}), or {@code null} if unknown. */
+    default String locale() {
+        return null;
+    }
+
     void sendMessage(Component component);
 
     /**

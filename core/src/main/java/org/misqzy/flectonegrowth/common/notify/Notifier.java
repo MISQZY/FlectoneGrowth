@@ -46,6 +46,20 @@ public abstract class Notifier {
         if (!enabled()) return;
         if (!target.hasPermission(permission())) return;
 
-        target.sendMessage(core.messages().get(key, placeholders));
+        String locale = resolveLocale(target.locale());
+        target.sendMessage(core.messages().get(locale, key, placeholders));
+    }
+
+    private String resolveLocale(String rawLocale) {
+        if (rawLocale == null || rawLocale.isBlank()) return null;
+        String lower = rawLocale.trim().toLowerCase(java.util.Locale.ROOT);
+        if (core.messages().hasLocale(lower)) return lower;
+        int sep = lower.indexOf('_');
+        if (sep < 0) sep = lower.indexOf('-');
+        if (sep > 0) {
+            String lang = lower.substring(0, sep);
+            if (core.messages().hasLocale(lang)) return lang;
+        }
+        return null;
     }
 }

@@ -25,11 +25,14 @@ import java.util.OptionalLong;
  * it being present.</p>
  *
  * <p>Every per-player method only has data for players FlectoneGrowth is
- * actively tracking, i.e. currently online - height/gender/growth timing
- * are computed from live entity state (Bukkit's Attribute API, played
- * time), not something persisted for offline players. An empty
+ * actively tracking, i.e. currently online and finished loading - height/gender/
+ * growth timing are computed from live entity state (Bukkit's Attribute API,
+ * played time), not something persisted for offline players. An empty
  * {@link Optional}/{@link OptionalLong} means "not tracked right now", not
  * zero or false.</p>
+ *
+ * <p><b>Thread safety:</b> per-player methods read Bukkit {@link Player}
+ * attributes/statistics and MUST be called from the server's main thread.</p>
  */
 public interface FlectoneGrowthAPI {
 

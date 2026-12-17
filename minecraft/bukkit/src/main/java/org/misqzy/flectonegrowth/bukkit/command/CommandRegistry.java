@@ -1,15 +1,19 @@
 package org.misqzy.flectonegrowth.bukkit.command;
 
+import org.bukkit.Bukkit;
 import org.bukkit.command.CommandSender;
+import org.bukkit.entity.Player;
 import org.incendo.cloud.SenderMapper;
 import org.incendo.cloud.annotations.AnnotationParser;
 import org.incendo.cloud.bukkit.BukkitCommandManager;
 import org.incendo.cloud.component.CommandComponent;
+import org.incendo.cloud.exception.ArgumentParseException;
 import org.incendo.cloud.exception.CommandExecutionException;
 import org.incendo.cloud.exception.InvalidSyntaxException;
 import org.incendo.cloud.exception.NoPermissionException;
 import org.incendo.cloud.execution.ExecutionCoordinator;
 import org.incendo.cloud.suggestion.SuggestionProvider;
+import org.misqzy.flectonegrowth.bukkit.BukkitPlayerAdapter;
 import org.misqzy.flectonegrowth.bukkit.FlectoneGrowthMessages;
 import org.misqzy.flectonegrowth.bukkit.FlectoneGrowthPlugin;
 import org.misqzy.flectonegrowth.common.di.FlectoneGrowthCore;
@@ -60,9 +64,11 @@ public final class CommandRegistry {
         }
 
         manager.parserRegistry().registerSuggestionProvider("height-values",
-                SuggestionProvider.blockingStrings((context, input) -> heightSuggestions(core)));
+                SuggestionProvider.blockingStrings((context, input) -> heightSuggestions(core, context.sender())));
         manager.parserRegistry().registerSuggestionProvider("gender-types",
                 SuggestionProvider.blockingStrings((context, input) -> genderSuggestions(core)));
+        manager.parserRegistry().registerSuggestionProvider("online-players",
+                SuggestionProvider.blockingStrings((context, input) -> onlinePlayerSuggestions()));
 
         // Cloud's default StandardCommandSyntaxFormatter spells out every sibling
         // literal at a branching node (e.g. "fg reload|migrate playtime", "growth
@@ -121,6 +127,14 @@ public final class CommandRegistry {
         // Cloud's ExecutionCoordinator has no built-in default for this exception type either.
         manager.exceptionController().registerHandler(NoPermissionException.class, ctx ->
                 FlectoneGrowthMessages.send(core, ctx.context().sender(), "command.no-permission"));
+        manager.exceptionController().registerHandler(ArgumentParseException.class, ctx -> {
+            Throwable cause = ctx.exception().getCause();
+            String reason = cause != null && cause.getMessage() != null && !cause.getMessage().isBlank()
+                    ? cause.getMessage()
+                    : ctx.exception().getMessage();
+            FlectoneGrowthMessages.send(core, ctx.context().sender(), "command.invalid-argument",
+                    Map.of("reason", reason != null ? reason : ""));
+        });
         // A bug inside a command handler (an unchecked exception thrown while executing, as
         // opposed to a parse-time failure) would otherwise also vanish silently from the
         // sender's perspective - only ever visible as a stack trace on the console, if that.
@@ -148,10 +162,12 @@ public final class CommandRegistry {
                 .collect(Collectors.joining(" "));
     }
 
-    private static List<String> heightSuggestions(FlectoneGrowthCore core) {
+    private static List<String> heightSuggestions(FlectoneGrowthCore core, CommandSender sender) {
         GrowthEngine engine = core.growthEngine();
         double min = engine.minScale();
-        double max = core.config().maxScale();
+        double max = (sender instanceof Player player)
+                ? engine.maxScaleFor(new BukkitPlayerAdapter(player))
+                : engine.maxScaleFor(core.genderRegistry().getDefault());
 
         List<String> values = new ArrayList<>();
         double step = (max - min) / HEIGHT_SUGGESTION_STEPS;
@@ -159,6 +175,14 @@ public final class CommandRegistry {
             values.add(ScaleMath.formatValue(min + step * i));
         }
         return values;
+    }
+
+    private static List<String> onlinePlayerSuggestions() {
+        List<String> names = new ArrayList<>();
+        for (Player player : Bukkit.getOnlinePlayers()) {
+            names.add(player.getName());
+        }
+        return names;
     }
 
     private static List<String> genderSuggestions(FlectoneGrowthCore core) {

@@ -17,6 +17,7 @@ command:
   players-only: '<red>Эта команда доступна только игрокам.</red>'
   no-permission: '<red>У вас нет прав на использование этой команды.</red>'
   error: '<red>Не удалось выполнить команду. Попросите администратора проверить консоль.</red>'
+  invalid-argument: '<red>Неверный аргумент: <secondary><reason></secondary></red>'
   invalid-syntax: |-
     <secondary>|</secondary>
     <secondary>|</secondary> <secondary>Использование →</secondary>
@@ -25,8 +26,9 @@ command:
 
 height:
   unit: 'м'
-  set: '<primary>Рост <secondary><player></secondary><primary> установлен на <secondary><value></secondary><primary> м.'
-  invalid: '<red>Рост должен быть между <secondary><min></secondary><red> и <secondary><max></secondary><red> м.'
+  set: '<primary>Рост <secondary><player></secondary><primary> установлен на <secondary><value></secondary><primary> <unit>.'
+  set-failed: '<red>Не удалось сохранить рост. Подробности в консоли.</red>'
+  invalid: '<red>Рост должен быть между <secondary><min></secondary><red> и <secondary><max></secondary><red> <unit>.'
   removed: '<primary>Индивидуальный рост игрока <secondary><player></secondary><primary> сброшен.'
   remove-failed: '<red>Не удалось сбросить рост.</red>'
 
@@ -54,6 +56,7 @@ admin:
   update-available: |-
     <primary>Доступна новая версия <secondary>FlectoneGrowth</secondary><primary>: <secondary><latest></secondary><primary> (у вас <secondary><current></secondary><primary>). <hover:show_text:'<secondary>Нажмите, чтобы открыть страницу тегов'><click:open_url:'<url>'><secondary><u>Скачать</u></secondary></click></hover>
   migrate-playtime-started: '<primary>Миграция игрового времени для <secondary><count></secondary><primary> известных игроков... это может занять некоторое время.'
+  migrate-playtime-already-running: '<red>Миграция игрового времени уже выполняется. Дождитесь её завершения.</red>'
   migrate-playtime-done: '<primary>Миграция игрового времени завершена: <secondary><migrated></secondary><primary> перенесено, <secondary><skipped></secondary><primary> пропущено.'
   migrate-playtime-sync-disabled: '<red>Внимание: network.sync-enabled отключён, поэтому перенесённое время пока не влияет на рост - на одиночном несинхронизированном сервере рост считается напрямую по статистике игры. Включите network.sync-enabled, чтобы миграция вступила в силу.</red>'
 

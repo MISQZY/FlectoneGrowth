@@ -75,10 +75,10 @@ public final class FlectoneGrowthAPIImpl implements FlectoneGrowthAPI {
 
     private <T> Optional<T> query(Player player, BiFunction<GrowthEngine, BukkitPlayerAdapter, T> function) {
         if (unavailable(player)) return Optional.empty();
-        return Optional.of(function.apply(core.growthEngine(), new BukkitPlayerAdapter(player)));
+        return Optional.ofNullable(function.apply(core.growthEngine(), new BukkitPlayerAdapter(player)));
     }
 
-    private static boolean unavailable(Player player) {
-        return player == null || !player.isOnline();
+    private boolean unavailable(Player player) {
+        return player == null || !player.isOnline() || !core.growthEngine().isLoaded(player.getUniqueId());
     }
 }
