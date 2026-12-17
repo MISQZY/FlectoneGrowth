@@ -39,13 +39,20 @@ public final class BukkitNetworkMessenger implements NetworkMessenger, PluginMes
 
     @Override
     public void broadcast(SyncMessage message) {
-        Player carrier = Bukkit.getServer().getOnlinePlayers().stream().findAny().orElse(null);
+        Player carrier = Bukkit.getServer().getOnlinePlayers().stream()
+                .filter(p -> p.getListeningPluginChannels().contains(SyncMessageCodec.CHANNEL))
+                .findAny()
+                .orElse(null);
         if (carrier == null) {
             plugin.getLogger().fine("Sync message " + message.type() + " for " + message.playerUuid()
-                    + " not relayed: no online player on this server to carry it");
+                    + " not relayed: no online player listening on " + SyncMessageCodec.CHANNEL);
             return;
         }
-        carrier.sendPluginMessage(plugin, SyncMessageCodec.CHANNEL, SyncMessageCodec.encode(message));
+        try {
+            carrier.sendPluginMessage(plugin, SyncMessageCodec.CHANNEL, SyncMessageCodec.encode(message));
+        } catch (RuntimeException e) {
+            org.misqzy.flectonegrowth.common.log.PluginLog.warn(plugin.getLogger(), "Sending sync message", e);
+        }
     }
 
     @Override

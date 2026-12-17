@@ -629,29 +629,34 @@ public final class GrowthEngine {
 
     private void applyIncomingSync(SyncMessage message) {
         if (platform.serverId().equals(message.sourceServerId())) return; // echo guard
+        UUID uuid = message.playerUuid();
+        if (!profiles.contains(uuid)) return; // player not online on this server, nothing to refresh
 
-        platform.scheduler().runSync(() -> {
+        // Treat incoming plugin messages strictly as cache-invalidation hints and re-read
+        // authoritative state from the shared database so a spoofed/unauthenticated packet
+        // on Bukkit can never alter a player's scale or gender directly.
+        runSerialized(uuid, () -> {
             EngineState s = this.state;
-            PlayerProfile profile = profiles.get(message.playerUuid());
-            if (profile == null) return; // player not online on this server, nothing to refresh
+            StoredPlayerData stored = s.storage().loadStoredData(uuid, serverKey(s.config()));
+            if (stored == null) return; // transient DB error - leave current state intact
 
-            switch (message.type()) {
-                case SCALE_SET -> profile.setCustomScale(
-                        Math.max(minScale(s.config()), Math.min(message.doubleValue(), maxScaleFor(s, profile.gender()))));
-                case SCALE_REMOVED -> profile.setCustomScale(null);
-                case GENDER_SET -> {
-                    Gender newGender = s.genderRegistry().resolve(message.stringValue());
-                    profile.setGender(newGender);
-                    Double custom = profile.customScale();
-                    double newMax = maxScaleFor(s, newGender);
-                    if (custom != null && custom > newMax) {
-                        profile.setCustomScale(newMax);
-                    }
-                }
-            }
+            Gender authoritativeGender = s.genderRegistry().resolve(stored.genderKey());
+            Double authoritativeScale = stored.customScale();
+            double min = minScale(s.config());
+            double max = maxScaleFor(s, authoritativeGender);
+            Double clampedScale = (authoritativeScale != null && Double.isFinite(authoritativeScale))
+                    ? Math.max(min, Math.min(authoritativeScale, max))
+                    : null;
 
-            PlatformPlayer online = playerLookup.find(message.playerUuid());
-            if (online != null && online.isOnline()) applyScale(online);
+            platform.scheduler().runSync(() -> {
+                PlayerProfile profile = profiles.get(uuid);
+                if (profile == null) return;
+                profile.setGender(authoritativeGender);
+                profile.setCustomScale(clampedScale);
+
+                PlatformPlayer online = playerLookup.find(uuid);
+                if (online != null && online.isOnline()) applyScale(online);
+            });
         });
     }
 

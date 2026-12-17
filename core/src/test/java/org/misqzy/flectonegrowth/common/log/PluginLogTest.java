@@ -1,12 +1,13 @@
 package org.misqzy.flectonegrowth.common.log;
 
+import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 
-import java.lang.reflect.Field;
 import java.util.ArrayList;
 import java.util.List;
-import java.util.Map;
 import java.util.UUID;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicLong;
 import java.util.logging.Handler;
 import java.util.logging.Level;
 import java.util.logging.LogRecord;
@@ -14,11 +15,6 @@ import java.util.logging.Logger;
 
 import static org.junit.jupiter.api.Assertions.*;
 
-/**
- * PluginLog reads {@code System.currentTimeMillis()} directly, so the one-minute window can't be waited out.
- * The first part (suppression inside the window) is naturally deterministic; for the "(repeated N times)"
- * report the test rewinds the private per-key state's timestamp by reflection instead of sleeping.
- */
 class PluginLogTest {
 
     private static final class Capture extends Handler {
@@ -26,6 +22,11 @@ class PluginLogTest {
         @Override public void publish(LogRecord r) { records.add(r); }
         @Override public void flush() {}
         @Override public void close() {}
+    }
+
+    @AfterEach
+    void tearDown() {
+        PluginLog.resetForTest();
     }
 
     private static Logger logger(Capture cap) {
@@ -36,20 +37,11 @@ class PluginLogTest {
         return l;
     }
 
-    @SuppressWarnings("unchecked")
-    private static void rewind(String operation, Throwable t) throws Exception {
-        Field f = PluginLog.class.getDeclaredField("STATES");
-        f.setAccessible(true);
-        Map<String, Object> states = (Map<String, Object>) f.get(null);
-        Object state = states.get(operation + '|' + PluginLog.describe(t));
-        assertNotNull(state, "state for key not tracked");
-        Field last = state.getClass().getDeclaredField("lastLogged");
-        last.setAccessible(true);
-        last.setLong(state, System.currentTimeMillis() - 61_000L);
-    }
-
     @Test
-    void identicalFailuresWithinWindowAreSuppressedThenReported() throws Exception {
+    void identicalFailuresWithinWindowAreSuppressedThenReported() {
+        AtomicLong now = new AtomicLong(TimeUnit.SECONDS.toNanos(100));
+        PluginLog.setClockForTest(now::get);
+
         Capture cap = new Capture();
         Logger log = logger(cap);
         String op = "load-" + UUID.randomUUID();
@@ -62,27 +54,30 @@ class PluginLogTest {
         assertEquals(Level.SEVERE, cap.records.get(0).getLevel());
         assertEquals(op + " failed: SQLException: connection refused", cap.records.get(0).getMessage());
 
-        rewind(op, t);
+        now.addAndGet(TimeUnit.SECONDS.toNanos(61));
         PluginLog.error(log, op, t);
         assertEquals(2, cap.records.size());
         assertEquals(op + " failed: SQLException: connection refused (repeated 2 times)", cap.records.get(1).getMessage());
 
         // counter was reset: next window starts clean
-        rewind(op, t);
+        now.addAndGet(TimeUnit.SECONDS.toNanos(61));
         PluginLog.error(log, op, t);
         assertEquals(op + " failed: SQLException: connection refused", cap.records.get(2).getMessage());
     }
 
     @Test
-    void differentOperationOrCauseIsLoggedIndependently() {
+    void differentOperationCauseOrLevelIsLoggedIndependently() {
         Capture cap = new Capture();
         Logger log = logger(cap);
         String op = "save-" + UUID.randomUUID();
-        PluginLog.warn(log, op, new java.io.IOException("disk full"));
+        Throwable io = new java.io.IOException("disk full");
+        PluginLog.warn(log, op, io);
+        PluginLog.error(log, op, io); // different level must not be suppressed by preceding warn
         PluginLog.warn(log, op, new java.io.IOException("other"));
-        PluginLog.warn(log, op + "-2", new java.io.IOException("disk full"));
-        assertEquals(3, cap.records.size());
+        PluginLog.warn(log, op + "-2", io);
+        assertEquals(4, cap.records.size());
         assertEquals(Level.WARNING, cap.records.get(0).getLevel());
+        assertEquals(Level.SEVERE, cap.records.get(1).getLevel());
     }
 
     @Test

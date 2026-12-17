@@ -65,6 +65,12 @@ public final class FlectoneGrowthPlugin extends JavaPlugin {
         new ConfigMigrator(this).migrateIfNeeded();
 
         core = bootstrapCore();
+        if (core.config().networkSyncEnabled()
+                && (core.storage().type() == org.misqzy.flectonegrowth.common.storage.StorageType.H2
+                || core.storage().type() == org.misqzy.flectonegrowth.common.storage.StorageType.YAML)) {
+            getLogger().warning("network.sync-enabled is true, but storage.type is " + core.storage().type()
+                    + ". Cross-server sync requires a shared MySQL/MariaDB database and FlectoneGrowth installed on Velocity.");
+        }
 
         Bukkit.getServicesManager().register(FlectoneGrowthAPI.class, new FlectoneGrowthAPIImpl(core), this, ServicePriority.Normal);
 

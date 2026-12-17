@@ -35,8 +35,10 @@ public final class SyncMessageCodec {
 
     public static byte[] encode(SyncMessage message) {
         if (message == null) throw new IllegalArgumentException("SyncMessage must not be null");
+        if (message.type() == null) throw new IllegalArgumentException("SyncMessage type must not be null");
+        if (message.playerUuid() == null) throw new IllegalArgumentException("SyncMessage playerUuid must not be null");
         if (!Double.isFinite(message.doubleValue())) {
-            throw new IllegalArgumentException("SyncMessage doubleValue must be finite: " + message.doubleValue());
+            throw new IllegalArgumentException("SyncMessage doubleValue must be finite");
         }
         try (ByteArrayOutputStream bos = new ByteArrayOutputStream();
              DataOutputStream out = new DataOutputStream(bos)) {
@@ -50,7 +52,7 @@ public final class SyncMessageCodec {
             out.flush();
             byte[] encoded = bos.toByteArray();
             if (encoded.length > MAX_PAYLOAD_BYTES) {
-                throw new IllegalArgumentException("Encoded SyncMessage exceeds " + MAX_PAYLOAD_BYTES + " bytes");
+                throw new IllegalArgumentException("Encoded SyncMessage exceeds maximum payload size");
             }
             return encoded;
         } catch (IOException e) {
@@ -63,24 +65,33 @@ public final class SyncMessageCodec {
             throw new IllegalArgumentException("SyncMessage payload is empty");
         }
         if (bytes.length > MAX_PAYLOAD_BYTES) {
-            throw new IllegalArgumentException("SyncMessage payload exceeds max size (" + bytes.length + " > " + MAX_PAYLOAD_BYTES + ")");
+            throw new IllegalArgumentException("SyncMessage payload exceeds maximum size");
         }
         try (DataInputStream in = new DataInputStream(new ByteArrayInputStream(bytes))) {
             byte version = in.readByte();
             if (version != PROTOCOL_VERSION) {
-                throw new IllegalArgumentException("Unsupported SyncMessage protocol version: " + version);
+                throw new IllegalArgumentException("Unsupported SyncMessage protocol version");
             }
-            SyncMessage.Type type = SyncMessage.Type.valueOf(readBoundedUtf(in));
+            SyncMessage.Type type = parseType(readBoundedUtf(in));
             long msb = in.readLong();
             long lsb = in.readLong();
             String stringValue = readBoundedUtf(in);
             double doubleValue = in.readDouble();
             if (!Double.isFinite(doubleValue)) {
-                throw new IllegalArgumentException("Non-finite doubleValue in SyncMessage: " + doubleValue);
+                throw new IllegalArgumentException("Non-finite doubleValue in SyncMessage");
             }
             String sourceServerId = readBoundedUtf(in);
             if (in.available() != 0) {
-                throw new IllegalArgumentException("Unexpected trailing bytes in SyncMessage (" + in.available() + ")");
+                throw new IllegalArgumentException("Unexpected trailing bytes in SyncMessage");
+            }
+            if (sourceServerId.isBlank()) {
+                throw new IllegalArgumentException("Empty sourceServerId in SyncMessage");
+            }
+            if (type == SyncMessage.Type.GENDER_SET && stringValue.isBlank()) {
+                throw new IllegalArgumentException("GENDER_SET SyncMessage missing gender key");
+            }
+            if (type == SyncMessage.Type.SCALE_SET && doubleValue <= 0.0) {
+                throw new IllegalArgumentException("SCALE_SET SyncMessage requires positive scale");
             }
             return SyncMessage.raw(type, new UUID(msb, lsb),
                     stringValue.isEmpty() ? null : stringValue, doubleValue, sourceServerId);
@@ -89,10 +100,18 @@ public final class SyncMessageCodec {
         }
     }
 
+    private static SyncMessage.Type parseType(String raw) {
+        for (SyncMessage.Type candidate : SyncMessage.Type.values()) {
+            if (candidate.name().equals(raw)) return candidate;
+        }
+        // Fixed message without untrusted input so PluginLog rate-limiting cannot be bypassed.
+        throw new IllegalArgumentException("Unknown SyncMessage type");
+    }
+
     private static void writeBoundedUtf(DataOutputStream out, String value) throws IOException {
         byte[] utf = value.getBytes(StandardCharsets.UTF_8);
         if (utf.length > MAX_STRING_BYTES) {
-            throw new IllegalArgumentException("SyncMessage string field exceeds " + MAX_STRING_BYTES + " UTF-8 bytes");
+            throw new IllegalArgumentException("SyncMessage string field exceeds maximum byte length");
         }
         out.writeShort(utf.length);
         out.write(utf);
@@ -106,10 +125,10 @@ public final class SyncMessageCodec {
     private static String readBoundedUtf(DataInputStream in) throws IOException {
         int len = in.readUnsignedShort();
         if (len > MAX_STRING_BYTES) {
-            throw new IllegalArgumentException("SyncMessage string length exceeds limit: " + len);
+            throw new IllegalArgumentException("SyncMessage string length exceeds limit");
         }
         if (len > in.available()) {
-            throw new EOFException("Truncated SyncMessage string: expected " + len + " bytes, available " + in.available());
+            throw new EOFException("Truncated SyncMessage string");
         }
         byte[] buf = new byte[len];
         in.readFully(buf);

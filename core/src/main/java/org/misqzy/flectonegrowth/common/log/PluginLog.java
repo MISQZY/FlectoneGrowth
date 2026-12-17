@@ -1,33 +1,46 @@
 package org.misqzy.flectonegrowth.common.log;
 
-import java.util.Iterator;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.TimeUnit;
+import java.util.function.LongSupplier;
 import java.util.logging.Level;
 import java.util.logging.Logger;
 
 /**
  * Console-friendly failure logging: one concise line per failure ("operation failed: RootCause: message"),
- * with the full stack trace only at {@link Level#FINE}. Identical failures (same operation and same root
+ * with the full stack trace only at {@link Level#FINE}. Identical failures (same level, operation, and root
  * cause) are rate-limited to one line per minute and report how many were suppressed, so a database outage
  * produces a single recurring line instead of one multi-screen trace per player.
- *
- * <p>Bukkit's logger already prefixes every line with the plugin name - never repeat it in messages.</p>
  */
 public final class PluginLog {
 
-    private static final long WINDOW_MS = 60_000L;
+    static final long WINDOW_NANOS = TimeUnit.SECONDS.toNanos(60);
     private static final int MAX_TRACKED = 256;
     private static final int MAX_MESSAGE = 200;
+    private static final String OVERFLOW_KEY = "<overflow>";
 
     private static final class State {
-        long lastLogged;
+        long lastLoggedNanos;
+        boolean hasLogged;
         int suppressed;
     }
 
     private static final Map<String, State> STATES = new ConcurrentHashMap<>();
+    private static volatile LongSupplier clockNanos = System::nanoTime;
 
     private PluginLog() {}
+
+    /** Test hook: overrides the monotonic nanosecond clock without reflection. */
+    static void setClockForTest(LongSupplier clock) {
+        clockNanos = clock != null ? clock : System::nanoTime;
+    }
+
+    /** Test hook: clears rate-limit state and restores {@link System#nanoTime()}. */
+    static void resetForTest() {
+        STATES.clear();
+        clockNanos = System::nanoTime;
+    }
 
     /** Logs {@code operation + " failed: " + cause} at SEVERE (rate-limited). */
     public static void error(Logger logger, String operation, Throwable t) {
@@ -62,38 +75,42 @@ public final class PluginLog {
 
     private static void log(Logger logger, Level level, String operation, Throwable t) {
         String cause = describe(t);
-        String key = operation + '|' + cause;
-        long now = System.currentTimeMillis();
+        String key = level.getName() + '|' + operation + '|' + cause;
+        long now = clockNanos.getAsLong();
 
-        int repeated = 0;
-        boolean emit;
-        if (STATES.size() > MAX_TRACKED) prune(now);
-        State s = STATES.computeIfAbsent(key, k -> new State());
-        synchronized (s) {
-            if (s.lastLogged != 0 && now - s.lastLogged < WINDOW_MS) {
-                s.suppressed++;
-                emit = false;
-            } else {
-                repeated = s.suppressed;
-                s.suppressed = 0;
-                s.lastLogged = now;
-                emit = true;
+        if (!STATES.containsKey(key) && STATES.size() >= MAX_TRACKED) {
+            pruneExpired(now);
+            if (STATES.size() >= MAX_TRACKED) {
+                key = level.getName() + '|' + OVERFLOW_KEY;
             }
         }
 
+        final int[] repeated = {0};
+        final boolean[] emit = {false};
+        STATES.compute(key, (k, existing) -> {
+            State s = existing != null ? existing : new State();
+            if (s.hasLogged && (now - s.lastLoggedNanos) < WINDOW_NANOS) {
+                s.suppressed++;
+                emit[0] = false;
+            } else {
+                repeated[0] = s.suppressed;
+                s.suppressed = 0;
+                s.lastLoggedNanos = now;
+                s.hasLogged = true;
+                emit[0] = true;
+            }
+            return s;
+        });
+
         if (logger.isLoggable(Level.FINE)) logger.log(Level.FINE, operation + " failed", t);
-        if (!emit) return;
-        String suffix = repeated > 0 ? " (repeated " + repeated + " times)" : "";
+        if (!emit[0]) return;
+        String suffix = repeated[0] > 0 ? " (repeated " + repeated[0] + " times)" : "";
         logger.log(level, operation + " failed: " + cause + suffix);
     }
 
-    private static void prune(long now) {
-        Iterator<Map.Entry<String, State>> it = STATES.entrySet().iterator();
-        while (it.hasNext()) {
-            State s = it.next().getValue();
-            synchronized (s) {
-                if (now - s.lastLogged >= WINDOW_MS && s.suppressed == 0) it.remove();
-            }
+    private static void pruneExpired(long now) {
+        for (String key : STATES.keySet()) {
+            STATES.computeIfPresent(key, (k, s) -> (s.hasLogged && (now - s.lastLoggedNanos) >= WINDOW_NANOS) ? null : s);
         }
     }
 }
