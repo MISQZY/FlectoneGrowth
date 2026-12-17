@@ -23,7 +23,7 @@ import static org.junit.jupiter.api.Assertions.*;
 
 class H2MigrationTest {
 
-    private static final String VERSION = "0.2.11";
+    private static final String VERSION = "0.3.0";
     private static final String PREFIX = "flectonegrowth";
     private static final String INDEX = "IDX_FLECTONEGROWTH_PLAYER_USERNAME";
     private static final Logger LOG = Logger.getLogger("h2-migration-test");
@@ -43,7 +43,7 @@ class H2MigrationTest {
     }
 
     private static Connection connect(File dir) throws SQLException {
-        return DriverManager.getConnection("jdbc:h2:" + new File(dir, "data/database").getAbsolutePath() + ";AUTO_SERVER=TRUE");
+        return DriverManager.getConnection("jdbc:h2:file:" + new File(dir, "data/database").getAbsolutePath() + ";DB_CLOSE_ON_EXIT=FALSE");
     }
 
     private static String query(File dir, String sql) throws SQLException {
@@ -241,15 +241,51 @@ class H2MigrationTest {
         storage.close();
 
         List<SchemaMigration> steps = SchemaMigrations.pending("0.2.10", VERSION);
-        assertEquals(1, steps.size());
-        List<String> sql = steps.get(0).statements(StorageType.H2, new TableNames(PREFIX));
-        try (Connection c = connect(old)) {
-            assertDoesNotThrow(() -> SchemaMigrationRunner.run(c, sql));
-            assertDoesNotThrow(() -> SchemaMigrationRunner.run(c, sql));
+        assertEquals(2, steps.size());
+        for (SchemaMigration step : steps) {
+            List<String> sql = step.statements(StorageType.H2, new TableNames(PREFIX));
+            try (Connection c = connect(old)) {
+                assertDoesNotThrow(() -> SchemaMigrationRunner.run(c, sql));
+                assertDoesNotThrow(() -> SchemaMigrationRunner.run(c, sql));
+            }
         }
         assertEquals(INDEX, indexName(old));
         open(old);
         assertEquals(o1, storage.findUuidByUsername("mixedcase"));
+    }
+
+    @Test
+    void migration030WidensUsernameTo32CharsForBedrock() throws Exception {
+        UUID o1 = UUID.randomUUID(), o2 = UUID.randomUUID();
+        File old = create0210Database(o1, o2);
+        H2Storage h = open(old);
+
+        String bedrockName = ".BedrockPlayer1234567890";
+        UUID bedrockUuid = UUID.randomUUID();
+        assertTrue(h.upsertUsername(bedrockUuid, bedrockName));
+        assertEquals(bedrockUuid, h.findUuidByUsername(bedrockName.toLowerCase()));
+        assertEquals("32", query(old, "SELECT CHARACTER_MAXIMUM_LENGTH FROM INFORMATION_SCHEMA.COLUMNS "
+                + "WHERE TABLE_NAME='FLECTONEGROWTH_PLAYER' AND COLUMN_NAME='USERNAME'"));
+    }
+
+    @Test
+    void customPrefixDoesNotStealDefaultFlectoneGrowthTables() throws Exception {
+        File dir = newDir("shared-prefix");
+        UUID playerUuid = UUID.randomUUID();
+        H2Storage primary = new H2Storage(LOG, dir, VERSION, "flectonegrowth");
+        assertTrue(primary.initialize());
+        assertTrue(primary.upsertUsername(playerUuid, "Steve"));
+        primary.close();
+
+        // A second server pointing at the same DB with a custom prefix must create its own tables,
+        // NOT rename/hijack flectonegrowth_*.
+        H2Storage secondary = new H2Storage(LOG, dir, VERSION, "survival2");
+        assertTrue(secondary.initialize());
+        secondary.close();
+
+        storage = new H2Storage(LOG, dir, VERSION, "flectonegrowth");
+        assertTrue(storage.initialize());
+        assertEquals(playerUuid, storage.findUuidByUsername("steve"));
     }
 
     @Test
@@ -259,11 +295,13 @@ class H2MigrationTest {
     }
 
     @Test
-    void mysqlStatementsAreProducedForTheLatestStep() {
+    void mysqlStatementsAreProducedForLatestSteps() {
         List<SchemaMigration> steps = SchemaMigrations.pending("0.2.10", VERSION);
-        List<String> sql = steps.get(0).statements(StorageType.MYSQL, new TableNames(PREFIX));
-        assertFalse(sql.isEmpty());
-        assertTrue(sql.stream().anyMatch(s -> s.toUpperCase().contains("CREATE INDEX")), sql.toString());
-        assertTrue(steps.get(0).statements(StorageType.YAML, new TableNames(PREFIX)).isEmpty());
+        assertEquals(2, steps.size());
+        List<String> sql0211 = steps.get(0).statements(StorageType.MYSQL, new TableNames(PREFIX));
+        assertTrue(sql0211.stream().anyMatch(s -> s.toUpperCase().contains("CREATE INDEX")), sql0211.toString());
+        List<String> sql030 = steps.get(1).statements(StorageType.MYSQL, new TableNames(PREFIX));
+        assertTrue(sql030.stream().anyMatch(s -> s.contains("VARCHAR(32)")), sql030.toString());
+        assertTrue(steps.get(1).statements(StorageType.YAML, new TableNames(PREFIX)).isEmpty());
     }
 }

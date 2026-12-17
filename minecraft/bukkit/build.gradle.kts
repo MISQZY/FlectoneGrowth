@@ -84,6 +84,15 @@ dependencies {
         exclude(group = "com.google.protobuf", module = "protobuf-java")
     }
     implementation("org.mariadb.jdbc:mariadb-java-client:${project.findProperty("mariadbVersion")}")
+
+    testImplementation(platform("org.junit:junit-bom:${project.findProperty("junitVersion")}"))
+    testImplementation("org.junit.jupiter:junit-jupiter")
+    testRuntimeOnly("org.junit.platform:junit-platform-launcher")
+    testImplementation("org.spigotmc:spigot-api:${project.findProperty("spigotVersion")}")
+}
+
+tasks.test {
+    useJUnitPlatform()
 }
 
 tasks.named<com.github.jengelman.gradle.plugins.shadow.tasks.ShadowJar>("shadowJar") {

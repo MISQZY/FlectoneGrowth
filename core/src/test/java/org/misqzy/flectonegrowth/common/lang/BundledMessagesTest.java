@@ -51,9 +51,16 @@ class BundledMessagesTest {
 
     private static Path localizationsDir() {
         String prop = System.getProperty("localizations.dir");
-        Path dir = prop != null ? Path.of(prop) : Path.of("..", "minecraft", "bukkit", "src", "main", "resources", "localizations");
-        assertTrue(Files.isDirectory(dir), "localizations dir not found: " + dir.toAbsolutePath());
-        return dir;
+        if (prop != null) {
+            Path dir = Path.of(prop);
+            assertTrue(Files.isDirectory(dir), "localizations dir not found: " + dir.toAbsolutePath());
+            return dir;
+        }
+        Path fromRoot = Path.of("minecraft", "bukkit", "src", "main", "resources", "localizations");
+        if (Files.isDirectory(fromRoot)) return fromRoot;
+        Path fromCore = Path.of("..", "minecraft", "bukkit", "src", "main", "resources", "localizations");
+        assertTrue(Files.isDirectory(fromCore), "localizations dir not found: " + fromCore.toAbsolutePath());
+        return fromCore;
     }
 
     private static void flatten(String prefix, Object node, Map<String, String> out) {

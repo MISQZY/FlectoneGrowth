@@ -5,6 +5,15 @@ repositories {
 dependencies {
     compileOnly("com.velocitypowered:velocity-api:${project.findProperty("velocityVersion")}")
     annotationProcessor("com.velocitypowered:velocity-api:${project.findProperty("velocityVersion")}")
+
+    testImplementation(platform("org.junit:junit-bom:${project.findProperty("junitVersion")}"))
+    testImplementation("org.junit.jupiter:junit-jupiter")
+    testRuntimeOnly("org.junit.platform:junit-platform-launcher")
+    testImplementation("com.velocitypowered:velocity-api:${project.findProperty("velocityVersion")}")
+}
+
+tasks.test {
+    useJUnitPlatform()
 }
 
 // minecraft:velocity intentionally does not depend on core
