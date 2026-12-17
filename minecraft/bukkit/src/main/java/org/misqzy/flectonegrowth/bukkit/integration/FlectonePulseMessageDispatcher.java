@@ -9,6 +9,9 @@ import net.flectone.pulse.model.event.message.context.MessageContext;
 import net.flectone.pulse.model.value.Range;
 import net.flectone.pulse.service.FPlayerService;
 import org.bukkit.entity.Player;
+import org.misqzy.flectonegrowth.common.log.PluginLog;
+
+import java.util.logging.Logger;
 
 /**
  * Routes a fully-resolved MiniMessage string to one player through FlectonePulse's
@@ -38,7 +41,19 @@ import org.bukkit.entity.Player;
  */
 public final class FlectonePulseMessageDispatcher {
 
+    private static final Logger FALLBACK_LOGGER = Logger.getLogger("FlectoneGrowth");
+
     private FlectonePulseMessageDispatcher() {}
+
+    /** Verifies that both FlectonePulse's dispatch beans and our {@link Send} linkage (MessageFlag constants, etc.) initialize cleanly. */
+    static boolean isReady() {
+        if (!FlectonePulseAccess.isPluginEnabled()) return false;
+        try {
+            return Send.isReady();
+        } catch (RuntimeException | LinkageError e) {
+            return false;
+        }
+    }
 
     /**
      * Hands the message to FlectonePulse. {@code true} means only "accepted for delivery":
@@ -56,6 +71,7 @@ public final class FlectonePulseMessageDispatcher {
         try {
             return Send.send(player, resolvedMiniMessage);
         } catch (RuntimeException | LinkageError e) {
+            PluginLog.warn(FALLBACK_LOGGER, "Dispatching message via FlectonePulse", e);
             return false;
         }
     }
@@ -83,6 +99,12 @@ public final class FlectonePulseMessageDispatcher {
         };
 
         private Send() {}
+
+        static boolean isReady() {
+            return DISABLED_FLAGS.length > 0
+                    && FlectonePulseAccess.tryGet(FPlayerService.class) != null
+                    && FlectonePulseAccess.tryGet(MessageDispatcher.class) != null;
+        }
 
         static boolean send(Player player, String message) {
             FPlayerService fPlayerService = FlectonePulseAccess.tryGet(FPlayerService.class);

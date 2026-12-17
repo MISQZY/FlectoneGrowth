@@ -47,17 +47,19 @@ public final class FlectonePulseLifecycleListener implements Listener {
     private static final int MAX_POLLS = 60;
 
     /** Set from this plugin's onDisable: FlectonePulse has no unregister-one API, so already-registered handlers just go inert. */
-    private static volatile boolean disabled;
+    private volatile boolean disabled;
 
     private final JavaPlugin plugin;
     private final Supplier<ConfigView> integrationsConfig;
+    private final Supplier<String> activeServerId;
     private final AtomicBoolean registered = new AtomicBoolean();
     private volatile BukkitTask pollTask;
     private int polls;
 
-    private FlectonePulseLifecycleListener(JavaPlugin plugin, Supplier<ConfigView> integrationsConfig) {
+    private FlectonePulseLifecycleListener(JavaPlugin plugin, Supplier<ConfigView> integrationsConfig, Supplier<String> activeServerId) {
         this.plugin = plugin;
         this.integrationsConfig = integrationsConfig;
+        this.activeServerId = activeServerId;
     }
 
     /**
@@ -65,18 +67,23 @@ public final class FlectonePulseLifecycleListener implements Listener {
      * path. {@code integrationsConfig} is read lazily on every event so it reflects the
      * current integrations.yml view.
      */
-    public static void registerOnce(JavaPlugin plugin, Supplier<ConfigView> integrationsConfig) {
-        disabled = false;
-        FlectonePulseLifecycleListener listener = new FlectonePulseLifecycleListener(plugin, integrationsConfig);
+    public static FlectonePulseLifecycleListener registerOnce(
+            JavaPlugin plugin,
+            Supplier<ConfigView> integrationsConfig,
+            Supplier<String> activeServerId) {
+        FlectonePulseLifecycleListener listener = new FlectonePulseLifecycleListener(plugin, integrationsConfig, activeServerId);
         Bukkit.getPluginManager().registerEvents(listener, plugin);
         if (!listener.tryRegister(false) && FlectonePulseAccess.isPluginEnabled()) {
             listener.startPolling();
         }
+        return listener;
     }
 
-    /** Call from {@code onDisable()}: makes the permanently registered FlectonePulse handlers inert. */
-    public static void shutdown() {
+    /** Call from {@code onDisable()}: makes this instance's permanently registered FlectonePulse handlers inert. */
+    public void shutdown() {
         disabled = true;
+        cancelPolling();
+        FlectonePulseHealthCheck.resetSummary();
     }
 
     @EventHandler
@@ -85,6 +92,7 @@ public final class FlectonePulseLifecycleListener implements Listener {
         // FlectonePulse restarting recreates its registry, so our registration is gone: allow re-registering.
         registered.set(false);
         cancelPolling();
+        FlectonePulseHealthCheck.resetSummary();
     }
 
     @EventHandler
@@ -141,7 +149,12 @@ public final class FlectonePulseLifecycleListener implements Listener {
     /** One tick later, so FlectonePulse has finished flipping its ready flag after the event that triggered this. */
     private void logSummaryLater() {
         if (disabled || !plugin.isEnabled()) return;
-        Bukkit.getScheduler().runTask(plugin, () -> FlectonePulseHealthCheck.logSummary(plugin, integrationsConfig.get()));
+        try {
+            Bukkit.getScheduler().runTask(plugin, () ->
+                    FlectonePulseHealthCheck.logSummary(plugin, integrationsConfig.get(), activeServerId.get()));
+        } catch (RuntimeException ignored) {
+            // Plugin disabled between check and schedule
+        }
     }
 
     /** Takes only JDK types: Bukkit reflects over every declared method of this class, so no FlectonePulse type may appear in any signature here. */
@@ -155,7 +168,7 @@ public final class FlectonePulseLifecycleListener implements Listener {
                     + (failureMessage != null ? failureMessage : "unknown error"));
         }
         // logSummary itself hops to the main thread if called from elsewhere.
-        FlectonePulseHealthCheck.logSummary(plugin, integrationsConfig.get());
+        FlectonePulseHealthCheck.logSummary(plugin, integrationsConfig.get(), activeServerId.get());
     }
 
     /** The actual FlectonePulse listener. Public so FlectonePulse can invoke its annotated methods reflectively. */
@@ -177,18 +190,28 @@ public final class FlectonePulseLifecycleListener implements Listener {
 
         @Pulse(priority = Event.Priority.MONITOR)
         public Event onReload(ReloadEvent event) {
-            FlectonePulseLifecycleListener o = disabled ? null : owner.get();
-            if (o != null && event.type() == ReloadEvent.Type.END) {
-                o.onFlectonePulseReloaded(event.isSuccessful(),
-                        event.reloadException() != null ? event.reloadException().getMessage() : null);
+            try {
+                FlectonePulseLifecycleListener o = owner.get();
+                if (o != null && !o.disabled && event.type() == ReloadEvent.Type.END) {
+                    o.onFlectonePulseReloaded(event.isSuccessful(),
+                            event.reloadException() != null ? event.reloadException().getMessage() : null);
+                }
+            } catch (RuntimeException ignored) {
+                // Never propagate exceptions back into FlectonePulse's event bus
             }
             return event;
         }
 
         @Pulse(priority = Event.Priority.MONITOR)
         public Event onEnable(EnableEvent event) {
-            FlectonePulseLifecycleListener o = disabled ? null : owner.get();
-            if (o != null && event.type() == EnableEvent.Type.READY) o.logSummaryLater();
+            try {
+                FlectonePulseLifecycleListener o = owner.get();
+                if (o != null && !o.disabled && event.type() == EnableEvent.Type.READY) {
+                    o.logSummaryLater();
+                }
+            } catch (RuntimeException ignored) {
+                // Never propagate exceptions back into FlectonePulse's event bus
+            }
             return event;
         }
     }

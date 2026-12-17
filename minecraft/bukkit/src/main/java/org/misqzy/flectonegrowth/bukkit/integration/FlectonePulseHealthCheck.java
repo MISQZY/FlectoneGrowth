@@ -25,23 +25,41 @@ public final class FlectonePulseHealthCheck {
     /** Last line logged, so identical re-checks (reloads, FlectonePulse reloads) stay quiet. */
     private static volatile String lastSummary;
 
+    /** Resets the cached summary line so the next check logs at INFO/WARNING even if the text matches a previous session. */
+    public static void resetSummary() {
+        lastSummary = null;
+    }
+
+    public static void logSummary(JavaPlugin plugin, ConfigView integrations) {
+        logSummary(plugin, integrations, null);
+    }
+
     /**
      * Logs at most one concise line: nothing at INFO when FlectonePulse is absent or switched off, otherwise
      * {@code FlectonePulse: colors 5, server-id "main", dispatch on} (WARNING if something is not working).
      * Safe from any thread: off the main thread it re-schedules itself there (Bukkit's plugin manager is main-thread-only).
      */
-    public static void logSummary(JavaPlugin plugin, ConfigView integrations) {
+    public static void logSummary(JavaPlugin plugin, ConfigView integrations, String activeServerId) {
         if (!Bukkit.isPrimaryThread()) {
-            if (plugin.isEnabled()) Bukkit.getScheduler().runTask(plugin, () -> logSummary(plugin, integrations));
+            if (plugin.isEnabled()) {
+                try {
+                    Bukkit.getScheduler().runTask(plugin, () -> logSummary(plugin, integrations, activeServerId));
+                } catch (RuntimeException ignored) {
+                    // Plugin disabled between check and schedule
+                }
+            }
             return;
         }
+        if (integrations == null) return;
         Logger logger = plugin.getLogger();
 
         if (!integrations.getBoolean("flectonepulse.enabled", true)) {
+            lastSummary = null;
             logger.fine("FlectonePulse integration is disabled in integrations.yml.");
             return;
         }
         if (!FlectonePulseAccess.isPluginEnabled()) {
+            lastSummary = null;
             logger.fine("FlectonePulse not found, running standalone.");
             return;
         }
@@ -75,19 +93,21 @@ public final class FlectonePulseHealthCheck {
             } catch (RuntimeException | LinkageError ignored) {
                 // reported as "own" below
             }
-            line.append(serverId == null || serverId.isBlank() ? "own" : "\"" + serverId + "\"");
+            if (serverId == null || serverId.isBlank()) {
+                line.append("own");
+            } else if (activeServerId != null && !activeServerId.equals(serverId)) {
+                line.append('"').append(serverId).append("\" (restart needed; active: \"").append(activeServerId).append("\")");
+                problem = true;
+            } else {
+                line.append('"').append(serverId).append('"');
+            }
         }
 
         line.append(", dispatch ");
         if (!integrations.getBoolean("flectonepulse.message-dispatch", true)) {
             line.append("off");
         } else {
-            boolean ready;
-            try {
-                ready = Probe.dispatchReady();
-            } catch (RuntimeException | LinkageError e) {
-                ready = false;
-            }
+            boolean ready = FlectonePulseMessageDispatcher.isReady();
             line.append(ready ? "on" : "unavailable");
             problem |= !ready;
         }

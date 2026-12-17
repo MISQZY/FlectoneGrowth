@@ -25,7 +25,7 @@ import org.misqzy.flectonegrowth.bukkit.integration.FlectonePulseColorResolver;
 import org.misqzy.flectonegrowth.bukkit.integration.FlectonePulseHealthCheck;
 import org.misqzy.flectonegrowth.bukkit.integration.FlectonePulseLifecycleListener;
 import org.misqzy.flectonegrowth.bukkit.integration.FlectonePulseServerIdResolver;
-import org.misqzy.flectonegrowth.bukkit.integration.PlaceholderAPIHook;
+import org.misqzy.flectonegrowth.bukkit.integration.PlaceholderBridge;
 import org.misqzy.flectonegrowth.bukkit.listener.PlayerConnectionListener;
 import org.misqzy.flectonegrowth.bukkit.network.BukkitNetworkMessenger;
 
@@ -45,7 +45,8 @@ public final class FlectoneGrowthPlugin extends JavaPlugin {
     private Scheduler scheduler;
     private GrowthTicker ticker;
     private BukkitNetworkMessenger networkMessenger;
-    private PlaceholderAPIHook placeholderHook;
+    private PlaceholderBridge placeholderBridge;
+    private FlectonePulseLifecycleListener pulseLifecycleListener;
     private UpdateNotifier updateNotifier;
     private String serverId;
 
@@ -75,10 +76,7 @@ public final class FlectoneGrowthPlugin extends JavaPlugin {
 
         new CommandRegistry(this, core);
 
-        if (Bukkit.getPluginManager().isPluginEnabled("PlaceholderAPI") && core.integrations().placeholderApiEnabled()) {
-            placeholderHook = new PlaceholderAPIHook(core, scheduler);
-            placeholderHook.register();
-        }
+        syncPlaceholderRegistration();
 
         ticker = new GrowthTicker(scheduler, core.growthEngine());
         ticker.start();
@@ -89,12 +87,52 @@ public final class FlectoneGrowthPlugin extends JavaPlugin {
 
     @Override
     public void onDisable() {
-        FlectonePulseLifecycleListener.shutdown();
-        Bukkit.getServicesManager().unregisterAll(this);
-        if (ticker != null) ticker.stop();
-        if (placeholderHook != null) placeholderHook.unregister();
-        if (networkMessenger != null) networkMessenger.unregister();
-        if (core != null) core.shutdown();
+        runSafe("shutting down FlectonePulse listener", () -> {
+            if (pulseLifecycleListener != null) {
+                pulseLifecycleListener.shutdown();
+                pulseLifecycleListener = null;
+            }
+        });
+        runSafe("unregistering services", () -> Bukkit.getServicesManager().unregisterAll(this));
+        runSafe("stopping growth ticker", () -> {
+            if (ticker != null) ticker.stop();
+        });
+        runSafe("unregistering PlaceholderAPI expansion", () -> {
+            if (placeholderBridge != null) {
+                placeholderBridge.unregister();
+                placeholderBridge = null;
+            }
+        });
+        runSafe("unregistering plugin messaging channel", () -> {
+            if (networkMessenger != null) networkMessenger.unregister();
+        });
+        runSafe("shutting down core", () -> {
+            if (core != null) core.shutdown();
+        });
+    }
+
+    private void runSafe(String phase, Runnable action) {
+        try {
+            action.run();
+        } catch (RuntimeException | LinkageError e) {
+            getLogger().warning("Error while " + phase + ": " + org.misqzy.flectonegrowth.common.log.PluginLog.describe(e));
+        }
+    }
+
+    private void syncPlaceholderRegistration() {
+        boolean wantEnabled = core != null && core.integrations().placeholderApiEnabled()
+                && Bukkit.getPluginManager().isPluginEnabled("PlaceholderAPI");
+        if (wantEnabled) {
+            if (placeholderBridge == null) {
+                placeholderBridge = PlaceholderBridge.tryCreate(core, scheduler);
+                if (placeholderBridge != null) placeholderBridge.register();
+            } else {
+                placeholderBridge.clearCache();
+            }
+        } else if (placeholderBridge != null) {
+            runSafe("unregistering PlaceholderAPI expansion", () -> placeholderBridge.unregister());
+            placeholderBridge = null;
+        }
     }
 
     /**
@@ -138,11 +176,11 @@ public final class FlectoneGrowthPlugin extends JavaPlugin {
                 new ConfigMigrator(this).migrateIfNeeded();
 
                 ConfigView mainConfig = loadConfig("config.yml");
-                ConfigView integrationsConfig = loadConfig("integrations.yml");
-                this.integrationsConfig = integrationsConfig;
-                FlectonePulseHealthCheck.logSummary(this, integrationsConfig);
-                core.reload(new ConfigBundle(mainConfig, loadConfig("gender.yml"), loadAllMessages(), integrationsConfig,
-                        () -> FlectonePulseColorResolver.resolveDefaultColors(integrationsConfig)));
+                ConfigView newIntegrationsConfig = loadConfig("integrations.yml");
+                core.reload(new ConfigBundle(mainConfig, loadConfig("gender.yml"), loadAllMessages(), newIntegrationsConfig,
+                        () -> FlectonePulseColorResolver.resolveDefaultColors(newIntegrationsConfig)));
+                this.integrationsConfig = newIntegrationsConfig;
+                FlectonePulseHealthCheck.logSummary(this, newIntegrationsConfig, serverId);
             } catch (RuntimeException e) {
                 getLogger().severe("Reload failed, keeping the previous configuration: " + org.misqzy.flectonegrowth.common.log.PluginLog.describe(e));
                 if (onFailure != null) scheduler.runSync(onFailure);
@@ -150,6 +188,7 @@ public final class FlectoneGrowthPlugin extends JavaPlugin {
             }
 
             scheduler.runSync(() -> {
+                syncPlaceholderRegistration();
                 if (ticker != null) ticker.restart();
 
                 List<PlatformPlayer> online = Bukkit.getOnlinePlayers().stream()
@@ -175,13 +214,13 @@ public final class FlectoneGrowthPlugin extends JavaPlugin {
         BukkitPlatform platform = new BukkitPlatform(this, scheduler, serverId);
         BukkitModule bukkitModule = new BukkitModule(scheduler, messenger, this::findOnline);
 
-        FlectonePulseHealthCheck.logSummary(this, integrationsConfig);
+        FlectonePulseHealthCheck.logSummary(this, integrationsConfig, serverId);
         // Permanent - FlectonePulse drops its own non-permanent listeners on every
         // /flectonepulse reload, so this must only be called once per onEnable(),
         // never repeated from this plugin's own /flectonegrowth reload path (see
         // FlectonePulseLifecycleListener's class javadoc for why a second call
         // would double up event handling instead of just refreshing state).
-        FlectonePulseLifecycleListener.registerOnce(this, () -> this.integrationsConfig);
+        pulseLifecycleListener = FlectonePulseLifecycleListener.registerOnce(this, () -> this.integrationsConfig, () -> this.serverId);
 
         return FlectoneGrowthCore.bootstrap(platform, bukkitModule,
                 new ConfigBundle(mainConfig, loadConfig("gender.yml"), loadAllMessages(), integrationsConfig,

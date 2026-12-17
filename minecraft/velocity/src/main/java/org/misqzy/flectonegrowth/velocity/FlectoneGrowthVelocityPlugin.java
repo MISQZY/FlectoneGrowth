@@ -31,6 +31,8 @@ import org.slf4j.Logger;
 public final class FlectoneGrowthVelocityPlugin {
 
     private static final ChannelIdentifier CHANNEL = MinecraftChannelIdentifier.from("flectonegrowth:sync");
+    /** Matches {@code SyncMessageCodec.MAX_PAYLOAD_BYTES} to prevent amplification of oversized/empty frames. */
+    static final int MAX_PAYLOAD_BYTES = 1024;
 
     private final ProxyServer server;
     private final Logger logger;
@@ -58,6 +60,11 @@ public final class FlectoneGrowthVelocityPlugin {
 
         RegisteredServer sourceServer = source.getServer();
         byte[] data = event.getData();
+        if (data == null || data.length == 0 || data.length > MAX_PAYLOAD_BYTES) {
+            logger.warn("Dropped invalid sync payload ({} bytes) on {} from server {}",
+                    data == null ? 0 : data.length, CHANNEL.getId(), sourceServer.getServerInfo().getName());
+            return;
+        }
         for (RegisteredServer other : server.getAllServers()) {
             if (other.equals(sourceServer)) continue;
             other.sendPluginMessage(CHANNEL, data);

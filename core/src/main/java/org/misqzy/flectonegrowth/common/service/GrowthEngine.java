@@ -344,13 +344,18 @@ public final class GrowthEngine {
     /** Recomputes and applies the effective scale for one online player. Main thread only. */
     public void applyScale(PlatformPlayer player) {
         PlayerProfile profile = profiles.getOrCreate(player.uuid(), genderRegistry.getDefault());
+        if (!config.networkSyncEnabled()) {
+            profile.sampleLocalPlaytime(player.playedSeconds(), System.nanoTime());
+        }
         Double custom = profile.customScale();
 
         if (custom != null) {
             // Both bounds, not just the upper one - a custom scale that ended up below minScale() (a
             // corrupted/out-of-range value from an older write path, or a cross-server sync message from a
             // server with a lower scale.max than this one) must not reach Attribute.SCALE unclamped either.
-            player.applyScale(Math.max(minScale(), Math.min(custom, maxScaleFor(player))));
+            double clamped = Math.max(minScale(), Math.min(custom, maxScaleFor(player)));
+            player.applyScale(clamped);
+            profile.setLastAppliedScale(clamped);
             return;
         }
 
@@ -358,11 +363,14 @@ public final class GrowthEngine {
         long target = profile.targetGrowthSeconds();
         if (target <= 0) {
             player.applyScale(max);
+            profile.setLastAppliedScale(max);
             return;
         }
 
         double progress = ScaleMath.progress(playedSeconds(player, profile), target);
-        player.applyScale(ScaleMath.scaleAtProgress(progress, minScale(), max));
+        double computed = ScaleMath.scaleAtProgress(progress, minScale(), max);
+        player.applyScale(computed);
+        profile.setLastAppliedScale(computed);
     }
 
     /**
@@ -593,9 +601,30 @@ public final class GrowthEngine {
     }
 
     /** The scale {@code profile} would be at if applied right now - mirrors {@link #applyScale}'s math exactly, since an offline player's played seconds are frozen (no live tick to drift from this snapshot). */
+    /**
+     * Thread-safe snapshot of an online player's current growth state, read purely
+     * from in-memory volatile fields without touching Bukkit/NMS attributes or statistics.
+     * Returns {@code null} if the player is not currently tracked in {@link ProfileCache}.
+     */
+    public OfflineProfile snapshotOnline(UUID uuid) {
+        PlayerProfile profile = profiles.get(uuid);
+        if (profile == null) return null;
+        long nowNanos = System.nanoTime();
+        long played;
+        if (config.networkSyncEnabled()) {
+            played = config.networkIncludeServer() && profile.hasActiveSession()
+                    ? profile.totalPlayedSeconds() + profile.sessionElapsedSeconds(nowNanos)
+                    : profile.totalPlayedSeconds();
+        } else {
+            played = profile.estimatedLocalPlaytimeSeconds(nowNanos);
+        }
+        long target = profile.targetGrowthSeconds() >= 0 ? profile.targetGrowthSeconds() : config.growTimeSeconds();
+        return new OfflineProfile(profile.gender(), profile.customScale(), target, played);
+    }
+
     public double effectiveScale(OfflineProfile profile) {
         double max = maxScaleFor(profile.gender());
-        if (profile.hasCustomScale()) return Math.min(profile.customScale(), max);
+        if (profile.hasCustomScale()) return Math.max(minScale(), Math.min(profile.customScale(), max));
         if (profile.targetGrowthSeconds() <= 0) return max;
         return ScaleMath.scaleAtProgress(growthProgress(profile), minScale(), max);
     }

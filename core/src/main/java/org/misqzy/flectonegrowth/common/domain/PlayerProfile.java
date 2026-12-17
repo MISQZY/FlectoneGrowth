@@ -40,6 +40,12 @@ public final class PlayerProfile {
     private volatile PlayTime playTime;
     /** Monotonic {@link System#nanoTime()} start of the active counted session on this server, or {@code -1} if none. */
     private volatile long sessionStartNanos = -1L;
+    /** Last scale applied on the main thread, so async readers (e.g. PlaceholderAPI) never call Bukkit/NMS off-thread. */
+    private volatile Double lastAppliedScale;
+    /** Last local statistic playtime sampled on the main thread when network sync is off. */
+    private volatile LocalPlaytimeSample localPlaytimeSample;
+
+    public record LocalPlaytimeSample(long seconds, long sampledNanos) {}
 
     public PlayerProfile(UUID uuid, Gender initialGender) {
         this.uuid = uuid;
@@ -129,5 +135,26 @@ public final class PlayerProfile {
         if (current != null) {
             playTime = new PlayTime(current.first(), current.last(), current.total() + deltaSeconds, current.sessions());
         }
+    }
+
+    public Double lastAppliedScale() {
+        return lastAppliedScale;
+    }
+
+    public void setLastAppliedScale(double scale) {
+        this.lastAppliedScale = scale;
+    }
+
+    public void sampleLocalPlaytime(long seconds, long nowNanos) {
+        this.localPlaytimeSample = new LocalPlaytimeSample(Math.max(0L, seconds), nowNanos);
+    }
+
+    /** Estimated local playtime from the last main-thread sample without touching Bukkit/NMS. */
+    public long estimatedLocalPlaytimeSeconds(long nowNanos) {
+        LocalPlaytimeSample sample = localPlaytimeSample;
+        if (sample == null) return 0L;
+        long elapsedNanos = nowNanos - sample.sampledNanos();
+        long elapsedSeconds = elapsedNanos > 0L ? elapsedNanos / 1_000_000_000L : 0L;
+        return sample.seconds() + elapsedSeconds;
     }
 }

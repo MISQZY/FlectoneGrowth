@@ -5,6 +5,7 @@ import me.clip.placeholderapi.expansion.PlaceholderExpansion;
 import org.bukkit.OfflinePlayer;
 import org.bukkit.entity.Player;
 import org.jetbrains.annotations.NotNull;
+import org.jetbrains.annotations.Nullable;
 import org.misqzy.flectonegrowth.common.di.FlectoneGrowthCore;
 import org.misqzy.flectonegrowth.common.domain.OfflineProfile;
 import org.misqzy.flectonegrowth.common.lang.TimeFormatter;
@@ -12,7 +13,6 @@ import org.misqzy.flectonegrowth.common.platform.Scheduler;
 import org.misqzy.flectonegrowth.common.service.GrowthEngine;
 import org.misqzy.flectonegrowth.common.service.ScaleMath;
 import org.misqzy.flectonegrowth.bukkit.BuildVersion;
-import org.misqzy.flectonegrowth.bukkit.BukkitPlayerAdapter;
 import org.misqzy.flectonegrowth.bukkit.FlectoneGrowthMessages;
 
 import java.util.List;
@@ -93,47 +93,38 @@ public final class PlaceholderAPIHook extends PlaceholderExpansion {
     @Override public @NotNull List<String> getPlaceholders() { return PLACEHOLDERS; }
 
     @Override
-    public String onRequest(@NotNull OfflinePlayer offlinePlayer, @NotNull String params) {
+    public String onRequest(@Nullable OfflinePlayer offlinePlayer, @NotNull String params) {
+        if (params == null) return null;
+        String key = params.toLowerCase(Locale.ROOT);
+        if (!PLACEHOLDER_KEYS.contains(key)) return null;
+
         GrowthEngine engine = core.growthEngine();
+        if (offlinePlayer == null) {
+            return switch (key) {
+                case "height_min" -> ScaleMath.formatValue(engine.minScale());
+                case "scale_min" -> ScaleMath.formatRaw(engine.minScale());
+                default -> "";
+            };
+        }
 
         if (offlinePlayer instanceof Player player && player.isOnline()) {
             String locale = FlectoneGrowthMessages.resolveLocale(core, player);
-            return resolveOnline(engine, new BukkitPlayerAdapter(player), params, locale);
+            OfflineProfile snapshot = engine.snapshotOnline(player.getUniqueId());
+            if (snapshot == null) return "";
+            return resolveProfile(engine, snapshot, key, locale);
         }
         // The subject has no connection of their own to read a client locale from - PAPI
         // gives no separate "viewer" to fall back to either, so this renders in
         // config.yml's configured default, same as every other no-recipient case.
-        return resolveOffline(engine, offlinePlayer, params, null);
+        return resolveOffline(engine, offlinePlayer, key, null);
     }
 
-    private String resolveOnline(GrowthEngine engine, BukkitPlayerAdapter target, String params, String locale) {
-        return resolve(params, new GrowthData(
-                () -> engine.effectiveScale(target),
-                engine::minScale,
-                () -> engine.maxScaleFor(target),
-                () -> core.genderDisplayName(target, locale),
-                () -> engine.secondsUntilFullGrowth(target),
-                () -> engine.growthProgress(target),
-                () -> engine.isAtMaxGrowth(target),
-                () -> engine.hasCustomScale(target)
-        ), locale);
+    public void clearCache() {
+        offlineCache.clear();
     }
 
-    /**
-     * Same placeholders, computed from a one-shot {@link OfflineProfile}
-     * read straight out of storage instead of the online-only
-     * {@code ProfileCache}/live entity attribute - see
-     * {@link GrowthEngine#loadOffline} for the (deliberately blocking)
-     * tradeoff. Lets leaderboard/hologram plugins showing offline players
-     * get real data instead of PAPI's usual empty-string default.
-     */
-    private String resolveOffline(GrowthEngine engine, OfflinePlayer offlinePlayer, String params, String locale) {
-        // Unknown keys keep returning null without ever triggering a load.
-        if (!PLACEHOLDER_KEYS.contains(params.toLowerCase(Locale.ROOT))) return null;
-
-        OfflineProfile profile = cachedOfflineProfile(engine, offlinePlayer.getUniqueId());
-        if (profile == null) return ""; // first load still running - see the field javadoc above
-        return resolve(params, new GrowthData(
+    private String resolveProfile(GrowthEngine engine, OfflineProfile profile, String key, String locale) {
+        return resolve(key, new GrowthData(
                 () -> engine.effectiveScale(profile),
                 engine::minScale,
                 () -> engine.maxScaleFor(profile.gender()),
@@ -145,12 +136,33 @@ public final class PlaceholderAPIHook extends PlaceholderExpansion {
         ), locale);
     }
 
-    /** Pure cache read; schedules at most one async refresh per uuid when missing or stale. {@code null} on a cold miss. */
+    /**
+     * Same placeholders, computed from a one-shot {@link OfflineProfile}
+     * read straight out of storage instead of the online-only
+     * {@code ProfileCache}/live entity attribute - see
+     * {@link GrowthEngine#loadOffline} for the (deliberately blocking)
+     * tradeoff. Lets leaderboard/hologram plugins showing offline players
+     * get real data instead of PAPI's usual empty-string default.
+     */
+    private String resolveOffline(GrowthEngine engine, OfflinePlayer offlinePlayer, String key, String locale) {
+        OfflineProfile profile = cachedOfflineProfile(engine, offlinePlayer.getUniqueId());
+        if (profile == null) return ""; // first load still running - see the field javadoc above
+        return resolveProfile(engine, profile, key, locale);
+    }
+
+    /** Pure cache read; schedules at most one async refresh per uuid when missing or stale. {@code null} on a cold miss or expired entry. */
     private OfflineProfile cachedOfflineProfile(GrowthEngine engine, UUID uuid) {
         long now = System.currentTimeMillis();
         CachedOfflineProfile cached = offlineCache.get(uuid);
-        if (cached != null && now - cached.fetchedAtMillis() < OFFLINE_CACHE_TTL_MILLIS) {
-            return cached.profile();
+        if (cached != null) {
+            long age = now - cached.fetchedAtMillis();
+            if (age < OFFLINE_CACHE_TTL_MILLIS) {
+                return cached.profile();
+            }
+            if (age >= OFFLINE_CACHE_MAX_AGE_MILLIS) {
+                offlineCache.remove(uuid, cached);
+                cached = null;
+            }
         }
         refreshOfflineAsync(engine, uuid);
         return cached != null ? cached.profile() : null;
