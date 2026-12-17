@@ -23,7 +23,7 @@ import static org.junit.jupiter.api.Assertions.*;
 
 class H2MigrationTest {
 
-    private static final String VERSION = "0.3.0";
+    private static final String VERSION = "0.6.1";
     private static final String PREFIX = "flectonegrowth";
     private static final String INDEX = "IDX_FLECTONEGROWTH_PLAYER_USERNAME";
     private static final Logger LOG = Logger.getLogger("h2-migration-test");
@@ -255,7 +255,7 @@ class H2MigrationTest {
     }
 
     @Test
-    void migration030WidensUsernameTo32CharsForBedrock() throws Exception {
+    void migration060WidensUsernameTo32CharsForBedrock() throws Exception {
         UUID o1 = UUID.randomUUID(), o2 = UUID.randomUUID();
         File old = create0210Database(o1, o2);
         H2Storage h = open(old);
@@ -291,7 +291,8 @@ class H2MigrationTest {
     @Test
     void nothingIsPendingFromTheCurrentVersion() {
         assertTrue(SchemaMigrations.pending(VERSION, VERSION).isEmpty());
-        assertTrue(SchemaMigrations.pending("0.3.0", "0.3.0").isEmpty());
+        assertTrue(SchemaMigrations.pending("0.6.0", "0.6.1").isEmpty());
+        assertEquals(1, SchemaMigrations.pending("0.3.0", "0.6.1").size());
     }
 
     @Test
@@ -300,8 +301,8 @@ class H2MigrationTest {
         assertEquals(2, steps.size());
         List<String> sql0211 = steps.get(0).statements(StorageType.MYSQL, new TableNames(PREFIX));
         assertTrue(sql0211.stream().anyMatch(s -> s.toUpperCase().contains("CREATE INDEX")), sql0211.toString());
-        List<String> sql030 = steps.get(1).statements(StorageType.MYSQL, new TableNames(PREFIX));
-        assertTrue(sql030.stream().anyMatch(s -> s.contains("VARCHAR(32)")), sql030.toString());
+        List<String> sql060 = steps.get(1).statements(StorageType.MYSQL, new TableNames(PREFIX));
+        assertTrue(sql060.stream().anyMatch(s -> s.contains("VARCHAR(32)")), sql060.toString());
         assertTrue(steps.get(1).statements(StorageType.YAML, new TableNames(PREFIX)).isEmpty());
     }
 }

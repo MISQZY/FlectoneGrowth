@@ -202,7 +202,7 @@ public abstract class AbstractSqlStorage implements Storage {
                 LegacyTableMigration.renameIfNeeded(conn, logger, storageName(), tables.prefix());
                 if (tableExists(conn, tables.schemaVersion())) {
                     // Existing installation: run pending migrations BEFORE createTables() so
-                    // fresh 0.3.0 tables don't collide with older migration steps (e.g. 0.2.1/0.2.7/0.2.11).
+                    // fresh 0.6.0 tables don't collide with older migration steps (e.g. 0.2.1/0.2.7/0.2.11).
                     SchemaVersionStore.migrateIfNeeded(conn, type(), tables, upsertSchemaVersionSql, pluginVersion, logger, storageName());
                     createTables(conn);
                 } else {

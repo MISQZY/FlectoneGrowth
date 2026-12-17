@@ -237,7 +237,7 @@ public final class SchemaMigrations {
              * (prefixed gamertags can exceed 16 chars) don't hit SQL data-truncation errors on join.
              */
             new SchemaMigration() {
-                @Override public String targetVersion() { return "0.3.0"; }
+                @Override public String targetVersion() { return "0.6.0"; }
 
                 @Override public List<String> statements(StorageType dialect, TableNames tables) {
                     String playerTable = tables.player();
