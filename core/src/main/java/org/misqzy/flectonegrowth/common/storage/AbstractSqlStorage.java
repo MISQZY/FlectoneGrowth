@@ -8,6 +8,8 @@ import org.misqzy.flectonegrowth.common.log.PluginLog;
 import org.misqzy.flectonegrowth.common.storage.migration.LegacyTableMigration;
 import org.misqzy.flectonegrowth.common.storage.migration.SchemaVersionStore;
 
+import java.net.URLDecoder;
+import java.nio.charset.StandardCharsets;
 import java.sql.Connection;
 import java.sql.DatabaseMetaData;
 import java.sql.PreparedStatement;
@@ -18,6 +20,7 @@ import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
 import java.util.logging.Logger;
+import java.util.regex.Pattern;
 
 /**
  * Shared JDBC/HikariCP plumbing for the MySQL and MariaDB backends.
@@ -26,19 +29,32 @@ public abstract class AbstractSqlStorage implements Storage {
 
     private static final int MAX_USERNAME_LENGTH = 32;
     private static final int INIT_LOCK_TIMEOUT_SECONDS = 30;
+    private static final Pattern SAFE_HOST_PATTERN = Pattern.compile(
+            "^(?:[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?(?:\\.[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?)*|\\[[0-9A-Fa-f:.]+\\])$");
     private static final Set<String> BLOCKED_JDBC_PARAMS = Set.of(
             "autodeserialize",
             "queryinterceptors",
             "statementinterceptors",
             "allowloadlocalinfile",
+            "allowlocalinfile",
+            "allowloadlocalinfileinpath",
             "allowurlinlocalinfile",
             "allowmultiqueries",
             "initsql",
-            "detectcustomcollations"
+            "detectcustomcollations",
+            "socketfactory",
+            "exceptioninterceptors",
+            "connectionlifecycleinterceptors",
+            "logger",
+            "authenticationplugins",
+            "sessionvariables",
+            "clientcertificatekeystoreurl",
+            "trustcertificatekeystoreurl",
+            "loadbalanceconnectiongroup"
     );
 
     protected final Logger logger;
-    protected HikariDataSource dataSource;
+    protected volatile HikariDataSource dataSource;
 
     private final SqlConnectionSettings settings;
     private final String pluginVersion;
@@ -60,11 +76,11 @@ public abstract class AbstractSqlStorage implements Storage {
 
     protected static String buildSanitizedJdbcUrl(String schemePrefix, SqlConnectionSettings settings, String defaultParams) {
         String host = settings.host() == null ? "" : settings.host().trim();
-        if (host.isEmpty() || containsAny(host, '/', '?', '#', ' ', '\t', '\r', '\n')) {
+        if (host.isEmpty() || !SAFE_HOST_PATTERN.matcher(host).matches()) {
             throw new IllegalArgumentException("Invalid database host: '" + settings.host() + "'");
         }
         String database = settings.database() == null ? "" : settings.database().trim();
-        if (database.isEmpty() || containsAny(database, '/', '?', '&', '#', ' ', '\t', '\r', '\n')) {
+        if (database.isEmpty() || containsAny(database, '/', '?', '&', '#', '%', ';', ' ', '\t', '\r', '\n')) {
             throw new IllegalArgumentException("Invalid database name: '" + settings.database() + "'");
         }
         int port = settings.port();
@@ -78,12 +94,24 @@ public abstract class AbstractSqlStorage implements Storage {
     }
 
     private static String validateParams(String params) {
+        if (containsAny(params, '\r', '\n', '#')) {
+            throw new IllegalArgumentException("Disallowed control character in storage.database.params");
+        }
         for (String pair : params.split("&")) {
             if (pair.isEmpty()) continue;
             int eq = pair.indexOf('=');
-            String key = (eq < 0 ? pair : pair.substring(0, eq)).trim().toLowerCase(Locale.ROOT);
-            if (BLOCKED_JDBC_PARAMS.contains(key)) {
-                throw new IllegalArgumentException("Disallowed JDBC parameter in storage.database.params: '" + key + "'");
+            String rawKey = (eq < 0 ? pair : pair.substring(0, eq)).trim();
+            if (rawKey.indexOf('%') >= 0) {
+                throw new IllegalArgumentException("Percent-encoded JDBC parameter keys are disallowed: '" + rawKey + "'");
+            }
+            String decodedKey;
+            try {
+                decodedKey = URLDecoder.decode(rawKey, StandardCharsets.UTF_8).trim().toLowerCase(Locale.ROOT);
+            } catch (IllegalArgumentException e) {
+                throw new IllegalArgumentException("Malformed JDBC parameter key: '" + rawKey + "'", e);
+            }
+            if (BLOCKED_JDBC_PARAMS.contains(decodedKey)) {
+                throw new IllegalArgumentException("Disallowed JDBC parameter in storage.database.params: '" + decodedKey + "'");
             }
         }
         return params;
@@ -113,7 +141,8 @@ public abstract class AbstractSqlStorage implements Storage {
             cfg.setMinimumIdle(minIdle);
             cfg.setConnectionTimeout(Math.max(250L, settings.connectionTimeoutMs()));
             cfg.setIdleTimeout(Math.max(0L, settings.idleTimeoutMs()));
-            cfg.setMaxLifetime(Math.max(30_000L, settings.maxLifetimeMs()));
+            long maxLifetime = settings.maxLifetimeMs();
+            cfg.setMaxLifetime(maxLifetime > 0L ? Math.max(30_000L, maxLifetime) : 0L);
             cfg.setLeakDetectionThreshold(60_000);
             cfg.setPoolName("FlectoneGrowth-" + storageName());
             cfg.addDataSourceProperty("cachePrepStmts", "true");
@@ -133,6 +162,14 @@ public abstract class AbstractSqlStorage implements Storage {
             PluginLog.error(logger, storageName() + " initialisation", e);
             return false;
         }
+    }
+
+    private Connection openConnection() throws SQLException {
+        HikariDataSource ds = this.dataSource;
+        if (ds == null || ds.isClosed()) {
+            throw new SQLException(storageName() + " storage is closed");
+        }
+        return ds.getConnection();
     }
 
     private void closeAndClear() {
@@ -156,7 +193,7 @@ public abstract class AbstractSqlStorage implements Storage {
         String lockName = "fg_init_" + settings.database() + "_" + tables.prefix();
         if (lockName.length() > 64) lockName = lockName.substring(0, 64);
 
-        try (Connection conn = dataSource.getConnection()) {
+        try (Connection conn = openConnection()) {
             boolean locked = acquireAdvisoryLock(conn, lockName);
             if (!locked) {
                 throw new SQLException("Timed out waiting for distributed schema migration lock '" + lockName + "'");
@@ -192,7 +229,9 @@ public abstract class AbstractSqlStorage implements Storage {
     private void releaseAdvisoryLock(Connection conn, String lockName) {
         try (PreparedStatement stmt = conn.prepareStatement("SELECT RELEASE_LOCK(?)")) {
             stmt.setString(1, lockName);
-            stmt.executeQuery();
+            try (ResultSet ignored = stmt.executeQuery()) {
+                // ResultSet closed cleanly
+            }
         } catch (SQLException e) {
             PluginLog.warn(logger, storageName() + " release migration lock", e);
         }
@@ -211,7 +250,7 @@ public abstract class AbstractSqlStorage implements Storage {
     @Override
     public boolean testConnection() {
         if (dataSource == null || dataSource.isClosed()) return false;
-        try (Connection conn = dataSource.getConnection()) {
+        try (Connection conn = openConnection()) {
             return conn.isValid(5);
         } catch (SQLException e) {
             PluginLog.warn(logger, storageName() + " connection test", e);
@@ -305,7 +344,7 @@ public abstract class AbstractSqlStorage implements Storage {
     @Override
     public boolean setCustomScale(UUID uuid, double scale) {
         if (!Double.isFinite(scale)) return false;
-        try (Connection conn = dataSource.getConnection()) {
+        try (Connection conn = openConnection()) {
             ensurePlayerRow(conn, uuid);
             try (PreparedStatement stmt = conn.prepareStatement(
                     "INSERT INTO " + tables.scales() + " (player_id, scale, valid) " +
@@ -344,7 +383,7 @@ public abstract class AbstractSqlStorage implements Storage {
     @Override
     public boolean setGenderKey(UUID uuid, String genderKey) {
         if (genderKey == null || genderKey.isBlank()) return false;
-        try (Connection conn = dataSource.getConnection()) {
+        try (Connection conn = openConnection()) {
             ensurePlayerRow(conn, uuid);
             try (PreparedStatement stmt = conn.prepareStatement(
                     "INSERT INTO " + tables.genders() + " (player_id, gender_key, valid) " +
@@ -373,7 +412,7 @@ public abstract class AbstractSqlStorage implements Storage {
 
     @Override
     public boolean setGrowthTimeSeconds(UUID uuid, long seconds) {
-        try (Connection conn = dataSource.getConnection()) {
+        try (Connection conn = openConnection()) {
             ensurePlayerRow(conn, uuid);
             try (PreparedStatement stmt = conn.prepareStatement(
                     "INSERT INTO " + tables.growthTime() + " (player_id, growth_seconds, valid) " +
@@ -407,7 +446,7 @@ public abstract class AbstractSqlStorage implements Storage {
 
     @Override
     public boolean recordJoin(UUID uuid, String server, long nowEpochSeconds) {
-        try (Connection conn = dataSource.getConnection()) {
+        try (Connection conn = openConnection()) {
             ensurePlayerRow(conn, uuid);
             try (PreparedStatement stmt = conn.prepareStatement(
                     "INSERT INTO " + tables.playtime() + " (player_id, server, first_seen, last_seen, total_seconds, sessions) " +
@@ -444,7 +483,7 @@ public abstract class AbstractSqlStorage implements Storage {
     @Override
     public boolean addPlayTime(UUID uuid, String server, long secondsToAdd, long nowEpochSeconds) {
         if (secondsToAdd <= 0) return false;
-        try (Connection conn = dataSource.getConnection()) {
+        try (Connection conn = openConnection()) {
             ensurePlayerRow(conn, uuid);
             try (PreparedStatement stmt = conn.prepareStatement(
                     "INSERT INTO " + tables.playtime() + " (player_id, server, first_seen, last_seen, total_seconds, sessions) " +
@@ -468,8 +507,8 @@ public abstract class AbstractSqlStorage implements Storage {
     public int addPlayTimeBatch(Map<UUID, Long> secondsByUuid, Map<UUID, String> namesByUuid,
                                 String server, long nowEpochSeconds) {
         if (secondsByUuid.isEmpty()) return 0;
-        int persisted = 0;
-        try (Connection conn = dataSource.getConnection()) {
+        int committed = 0;
+        try (Connection conn = openConnection()) {
             boolean originalAutoCommit = conn.getAutoCommit();
             conn.setAutoCommit(false);
             try (PreparedStatement insertPlayer = conn.prepareStatement(
@@ -499,11 +538,11 @@ public abstract class AbstractSqlStorage implements Storage {
                     addPt.addBatch();
 
                     batchCount++;
-                    persisted++;
                     if (batchCount >= 250) {
                         insertPlayer.executeBatch();
                         addPt.executeBatch();
                         conn.commit();
+                        committed += batchCount;
                         batchCount = 0;
                     }
                 }
@@ -511,26 +550,27 @@ public abstract class AbstractSqlStorage implements Storage {
                     insertPlayer.executeBatch();
                     addPt.executeBatch();
                     conn.commit();
+                    committed += batchCount;
                 }
             } catch (SQLException e) {
                 try { conn.rollback(); } catch (SQLException rb) { e.addSuppressed(rb); }
                 PluginLog.error(logger, storageName() + " addPlayTimeBatch", e);
-                return 0;
+                return committed;
             } finally {
                 try { conn.setAutoCommit(originalAutoCommit); } catch (SQLException ignored) {}
             }
         } catch (SQLException e) {
             PluginLog.error(logger, storageName() + " addPlayTimeBatch", e);
-            return 0;
+            return committed;
         }
-        return persisted;
+        return committed;
     }
 
     @Override
     public boolean upsertUsername(UUID uuid, String username) {
         String safeName = sanitizeUsername(username);
         if (safeName == null) return false;
-        try (Connection conn = dataSource.getConnection()) {
+        try (Connection conn = openConnection()) {
             boolean originalAutoCommit = conn.getAutoCommit();
             conn.setAutoCommit(false);
             try {

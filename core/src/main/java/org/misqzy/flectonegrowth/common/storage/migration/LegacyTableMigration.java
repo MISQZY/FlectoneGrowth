@@ -38,8 +38,14 @@ import java.util.logging.Logger;
  */
 public final class LegacyTableMigration {
 
-    /** Tried in order for each table still missing under the target prefix - the historical pre-rebrand name, then this project's own default. */
-    private static final List<String> OLD_PREFIXES = List.of("playergrowth_", "flectonegrowth_");
+    /**
+     * Only the historical pre-rebrand prefix is auto-renamed, and only into the
+     * default {@code flectonegrowth_} prefix - never hijack another server's live
+     * {@code flectonegrowth_*} tables when a second server connects to a shared DB
+     * with a custom {@code table-prefix} for isolation.
+     */
+    private static final String LEGACY_PREFIX = "playergrowth_";
+    private static final String DEFAULT_PREFIX = "flectonegrowth_";
 
     /** Parent {@code player} table MUST be renamed first so child FK references stay aligned. */
     private static final List<String> TABLES = List.of(
@@ -48,30 +54,48 @@ public final class LegacyTableMigration {
     private LegacyTableMigration() {}
 
     public static void renameIfNeeded(Connection conn, Logger logger, String storageName, String targetPrefix) throws SQLException {
+        if (!DEFAULT_PREFIX.equals(targetPrefix)) return;
+
         DatabaseMetaData meta = conn.getMetaData();
         String catalog = conn.getCatalog();
         String schema = conn.getSchema();
         String escape = meta.getSearchStringEscape();
         boolean isH2 = "H2".equalsIgnoreCase(storageName);
 
+        java.util.List<String[]> toRename = new java.util.ArrayList<>();
         for (String table : TABLES) {
             String newName = targetPrefix + table;
-            if (tableExists(meta, catalog, schema, escape, newName)) continue; // already under the currently-configured name
+            if (tableExists(meta, catalog, schema, escape, newName)) continue;
+            String oldName = LEGACY_PREFIX + table;
+            if (tableExists(meta, catalog, schema, escape, oldName)) {
+                toRename.add(new String[]{table, oldName, newName});
+            }
+        }
+        if (toRename.isEmpty()) return;
 
-            for (String oldPrefix : OLD_PREFIXES) {
-                if (oldPrefix.equals(targetPrefix)) continue; // renaming a prefix to itself isn't a migration
-                String oldName = oldPrefix + table;
-                if (!tableExists(meta, catalog, schema, escape, oldName)) continue;
-
-                try (Statement stmt = conn.createStatement()) {
-                    stmt.executeUpdate("ALTER TABLE " + oldName + " RENAME TO " + newName);
-                    if (isH2 && "player".equals(table)) {
+        if (isH2) {
+            try (Statement stmt = conn.createStatement()) {
+                for (String[] pair : toRename) {
+                    stmt.executeUpdate("ALTER TABLE " + pair[1] + " RENAME TO " + pair[2]);
+                    if ("player".equals(pair[0])) {
                         // Drop the old-prefixed index name on H2 so createTables() builds a single cleanly named index.
-                        stmt.executeUpdate("DROP INDEX IF EXISTS idx_" + oldName + "_username");
+                        stmt.executeUpdate("DROP INDEX IF EXISTS idx_" + pair[1] + "_username");
                     }
+                    logger.info(storageName + ": renamed table " + pair[1] + " to " + pair[2]);
                 }
-                logger.info(storageName + ": renamed table " + oldName + " to " + newName);
-                break; // only one old-prefixed copy of a given table can exist at a time
+            }
+        } else {
+            // Single atomic RENAME TABLE statement on MySQL/MariaDB so a partial failure can't leave split prefixes.
+            StringBuilder sql = new StringBuilder("RENAME TABLE ");
+            for (int i = 0; i < toRename.size(); i++) {
+                if (i > 0) sql.append(", ");
+                sql.append(toRename.get(i)[1]).append(" TO ").append(toRename.get(i)[2]);
+            }
+            try (Statement stmt = conn.createStatement()) {
+                stmt.executeUpdate(sql.toString());
+            }
+            for (String[] pair : toRename) {
+                logger.info(storageName + ": renamed table " + pair[1] + " to " + pair[2]);
             }
         }
     }

@@ -40,13 +40,14 @@ final class SqlOps {
     /** Runs {@code sql} as a query, maps the first row with {@code mapper}, or returns {@code notFound} if there's no row or the query fails (logged as {@code storageName + " " + op}). */
     static <T> T query(DataSource dataSource, String sql, Binder binder, RowMapper<T> mapper, T notFound,
                         Logger logger, String storageName, String op) {
+        if (dataSource == null) return notFound;
         try (Connection conn = dataSource.getConnection();
              PreparedStatement stmt = conn.prepareStatement(sql)) {
             binder.bind(stmt);
             try (ResultSet rs = stmt.executeQuery()) {
                 return rs.next() ? mapper.map(rs) : notFound;
             }
-        } catch (SQLException e) {
+        } catch (SQLException | IllegalStateException e) {
             PluginLog.error(logger, storageName + " " + op, e);
             return notFound;
         }
@@ -55,12 +56,13 @@ final class SqlOps {
     /** Runs {@code sql} as an update, returning {@code true} on success or {@code false} if it fails (logged as {@code storageName + " " + op}). */
     static boolean update(DataSource dataSource, String sql, Binder binder,
                            Logger logger, String storageName, String op) {
+        if (dataSource == null) return false;
         try (Connection conn = dataSource.getConnection();
              PreparedStatement stmt = conn.prepareStatement(sql)) {
             binder.bind(stmt);
             stmt.executeUpdate();
             return true;
-        } catch (SQLException e) {
+        } catch (SQLException | IllegalStateException e) {
             PluginLog.error(logger, storageName + " " + op, e);
             return false;
         }
@@ -73,6 +75,7 @@ final class SqlOps {
      */
     static StoredPlayerData loadStoredData(DataSource dataSource, TableNames tables, UUID uuid, String server,
                                            Logger logger, String storageName) {
+        if (dataSource == null) return null;
         String sql = "SELECT s.scale, s.valid AS scale_valid, g.gender_key, g.valid AS gender_valid, " +
                 "t.growth_seconds, t.valid AS growth_valid, " +
                 "pt.first_seen, pt.last_seen, pt.total_seconds, pt.sessions " +
@@ -99,7 +102,7 @@ final class SqlOps {
                         : new PlayTime(first, rs.getLong("last_seen"), rs.getLong("total_seconds"), rs.getInt("sessions"));
                 return new StoredPlayerData(customScale, genderKey, growthSeconds, playTime);
             }
-        } catch (SQLException e) {
+        } catch (SQLException | IllegalStateException e) {
             PluginLog.error(logger, storageName + " loadStoredData", e);
             return null;
         }

@@ -44,6 +44,8 @@ public final class YamlStorage implements Storage {
     private final Yaml yaml;
 
     private Map<String, Object> root = new HashMap<>();
+    /** O(1) lowercase username -> UUID index, always mutated/read under {@link #lock}. */
+    private final Map<String, UUID> usernameIndex = new HashMap<>();
 
     public YamlStorage(Logger logger, File dataFolder) {
         this.logger = logger;
@@ -89,6 +91,7 @@ public final class YamlStorage implements Storage {
             sectionForWrite("growth-times");
             sectionForWrite("playtimes");
             sectionForWrite("players");
+            rebuildUsernameIndex();
             return true;
         } catch (IOException | YAMLException e) {
             PluginLog.error(logger, "YAML initialisation", e);
@@ -98,9 +101,32 @@ public final class YamlStorage implements Storage {
         }
     }
 
+    private void rebuildUsernameIndex() {
+        usernameIndex.clear();
+        Map<String, Object> players = sectionOrNull("players");
+        if (players == null) return;
+        for (Map.Entry<String, Object> e : players.entrySet()) {
+            if (!(e.getValue() instanceof Map<?, ?> entry)) continue;
+            Object v = entry.get("username");
+            if (v == null) continue;
+            String name = String.valueOf(v);
+            if (name.isBlank()) continue;
+            try {
+                usernameIndex.put(name.toLowerCase(Locale.ROOT), UUID.fromString(e.getKey()));
+            } catch (IllegalArgumentException ex) {
+                PluginLog.warn(logger, "YAML malformed UUID in players section", ex);
+            }
+        }
+    }
+
     @Override
     public boolean testConnection() {
-        return file.exists() && file.canWrite();
+        lock.readLock().lock();
+        try {
+            return file.exists() && file.canWrite();
+        } finally {
+            lock.readLock().unlock();
+        }
     }
 
     @Override public StorageType type() { return StorageType.YAML; }
@@ -145,13 +171,14 @@ public final class YamlStorage implements Storage {
             } catch (AtomicMoveNotSupportedException e) {
                 Files.move(tmp, file.toPath(), StandardCopyOption.REPLACE_EXISTING);
             }
-        } catch (IOException e) {
+        } catch (IOException | RuntimeException e) {
             try {
                 Files.deleteIfExists(tmp);
             } catch (IOException cleanupEx) {
                 e.addSuppressed(cleanupEx);
             }
-            throw e;
+            if (e instanceof IOException io) throw io;
+            throw new IOException("YAML serialization failed: " + e.getMessage(), e);
         }
     }
 
@@ -502,10 +529,12 @@ public final class YamlStorage implements Storage {
             if (persisted == 0) return 0;
             try {
                 persist();
+                rebuildUsernameIndex();
                 return persisted;
             } catch (IOException e) {
                 root.put("playtimes", prevPlaytimes);
                 root.put("players", prevPlayers);
+                rebuildUsernameIndex();
                 throw e;
             }
         } catch (IOException e) {
@@ -526,19 +555,19 @@ public final class YamlStorage implements Storage {
         lock.writeLock().lock();
         try {
             Map<String, Object> players = sectionForWrite("players");
-            Map<String, Object> backup = new HashMap<>();
-            players.forEach((k, v) -> backup.put(k, v instanceof Map<?, ?> m ? new HashMap<>(m) : v));
-
             String key = uuid.toString();
-            for (Map.Entry<String, Object> e : players.entrySet()) {
-                if (e.getKey().equals(key) || !(e.getValue() instanceof Map<?, ?> other)) continue;
-                Object v = other.get("username");
-                if (v != null && String.valueOf(v).equalsIgnoreCase(username)) {
-                    Map<String, Object> copy = new HashMap<>();
-                    other.forEach((ok, ov) -> copy.put(String.valueOf(ok), ov));
-                    copy.put("username", null);
-                    e.setValue(copy);
-                }
+            String lower = username.toLowerCase(Locale.ROOT);
+
+            UUID previousOwner = usernameIndex.get(lower);
+            String previousOwnerKey = previousOwner != null && !previousOwner.equals(uuid) ? previousOwner.toString() : null;
+            Object previousOwnerEntry = previousOwnerKey != null ? players.get(previousOwnerKey) : null;
+            Object previousSelfEntry = players.get(key);
+
+            if (previousOwnerKey != null && previousOwnerEntry instanceof Map<?, ?> other) {
+                Map<String, Object> copy = new HashMap<>();
+                other.forEach((ok, ov) -> copy.put(String.valueOf(ok), ov));
+                copy.put("username", null);
+                players.put(previousOwnerKey, copy);
             }
 
             Map<String, Object> entry = newEntry();
@@ -547,9 +576,16 @@ public final class YamlStorage implements Storage {
             try {
                 persist();
             } catch (IOException e) {
-                root.put("players", backup);
+                restoreEntry(players, key, previousSelfEntry);
+                if (previousOwnerKey != null) restoreEntry(players, previousOwnerKey, previousOwnerEntry);
                 throw e;
             }
+
+            if (previousSelfEntry instanceof Map<?, ?> selfMap && selfMap.get("username") != null) {
+                String oldSelfName = String.valueOf(selfMap.get("username")).toLowerCase(Locale.ROOT);
+                usernameIndex.remove(oldSelfName, uuid);
+            }
+            usernameIndex.put(lower, uuid);
             return true;
         } catch (IOException e) {
             PluginLog.error(logger, "YAML upsertUsername", e);
@@ -576,20 +612,7 @@ public final class YamlStorage implements Storage {
         if (username == null || username.isBlank()) return null;
         lock.readLock().lock();
         try {
-            Map<String, Object> players = sectionOrNull("players");
-            if (players == null) return null;
-            for (Map.Entry<String, Object> e : players.entrySet()) {
-                if (!(e.getValue() instanceof Map<?, ?> entry)) continue;
-                Object v = entry.get("username");
-                if (v != null && String.valueOf(v).equalsIgnoreCase(username)) {
-                    try {
-                        return UUID.fromString(e.getKey());
-                    } catch (IllegalArgumentException ex) {
-                        PluginLog.warn(logger, "YAML malformed UUID '" + e.getKey() + "'", ex);
-                    }
-                }
-            }
-            return null;
+            return usernameIndex.get(username.toLowerCase(Locale.ROOT));
         } finally {
             lock.readLock().unlock();
         }

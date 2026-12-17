@@ -32,7 +32,7 @@ public final class H2Storage implements Storage {
     private final String pluginVersion;
     private final TableNames tables;
     private final String upsertSchemaVersionSql;
-    private HikariDataSource dataSource;
+    private volatile HikariDataSource dataSource;
 
     public H2Storage(Logger logger, File dataFolder, String pluginVersion, String tablePrefix) {
         this.logger = logger;
@@ -72,7 +72,7 @@ public final class H2Storage implements Storage {
 
         try {
             dataSource = new HikariDataSource(cfg);
-            try (Connection conn = dataSource.getConnection()) {
+            try (Connection conn = openConnection()) {
                 LegacyTableMigration.renameIfNeeded(conn, logger, "H2", tables.prefix());
                 if (tableExists(conn, tables.schemaVersion())) {
                     SchemaVersionStore.migrateIfNeeded(conn, StorageType.H2, tables, upsertSchemaVersionSql, pluginVersion, logger, "H2");
@@ -92,6 +92,14 @@ public final class H2Storage implements Storage {
             PluginLog.error(logger, "H2 initialisation", e);
             return false;
         }
+    }
+
+    private Connection openConnection() throws SQLException {
+        HikariDataSource ds = this.dataSource;
+        if (ds == null || ds.isClosed()) {
+            throw new SQLException("H2 storage is closed");
+        }
+        return ds.getConnection();
     }
 
     private void closeAndClear() {
@@ -120,7 +128,7 @@ public final class H2Storage implements Storage {
     @Override
     public boolean testConnection() {
         if (dataSource == null || dataSource.isClosed()) return false;
-        try (Connection conn = dataSource.getConnection()) {
+        try (Connection conn = openConnection()) {
             return conn.isValid(5);
         } catch (SQLException e) {
             PluginLog.warn(logger, "H2 connection test", e);
@@ -201,7 +209,7 @@ public final class H2Storage implements Storage {
     @Override
     public boolean setCustomScale(UUID uuid, double scale) {
         if (!Double.isFinite(scale)) return false;
-        try (Connection conn = dataSource.getConnection()) {
+        try (Connection conn = openConnection()) {
             ensurePlayerRow(conn, uuid);
             try (PreparedStatement stmt = conn.prepareStatement(
                     "MERGE INTO " + tables.scales() + " (player_id, scale, valid) KEY(player_id) " +
@@ -239,7 +247,7 @@ public final class H2Storage implements Storage {
     @Override
     public boolean setGenderKey(UUID uuid, String genderKey) {
         if (genderKey == null || genderKey.isBlank()) return false;
-        try (Connection conn = dataSource.getConnection()) {
+        try (Connection conn = openConnection()) {
             ensurePlayerRow(conn, uuid);
             try (PreparedStatement stmt = conn.prepareStatement(
                     "MERGE INTO " + tables.genders() + " (player_id, gender_key, valid) KEY(player_id) " +
@@ -267,7 +275,7 @@ public final class H2Storage implements Storage {
 
     @Override
     public boolean setGrowthTimeSeconds(UUID uuid, long seconds) {
-        try (Connection conn = dataSource.getConnection()) {
+        try (Connection conn = openConnection()) {
             ensurePlayerRow(conn, uuid);
             try (PreparedStatement stmt = conn.prepareStatement(
                     "MERGE INTO " + tables.growthTime() + " (player_id, growth_seconds, valid) KEY(player_id) " +
@@ -300,11 +308,14 @@ public final class H2Storage implements Storage {
 
     @Override
     public boolean recordJoin(UUID uuid, String server, long nowEpochSeconds) {
-        try (Connection conn = dataSource.getConnection()) {
+        try (Connection conn = openConnection()) {
             boolean originalAutoCommit = conn.getAutoCommit();
             conn.setAutoCommit(false);
             try {
                 ensurePlayerRow(conn, uuid);
+                // Lock the parent player row so concurrent recordJoin/addPlayTime on a missing
+                // playtime row cannot race in H2 MVStore (FOR UPDATE on 0 rows takes no lock).
+                lockPlayerRow(conn, uuid);
                 PlayTime existing = selectPlayTimeForUpdate(conn, uuid, server);
 
                 long firstSeen = existing != null ? existing.first() : nowEpochSeconds;
@@ -345,11 +356,12 @@ public final class H2Storage implements Storage {
     @Override
     public boolean addPlayTime(UUID uuid, String server, long secondsToAdd, long nowEpochSeconds) {
         if (secondsToAdd <= 0) return false;
-        try (Connection conn = dataSource.getConnection()) {
+        try (Connection conn = openConnection()) {
             boolean originalAutoCommit = conn.getAutoCommit();
             conn.setAutoCommit(false);
             try {
                 ensurePlayerRow(conn, uuid);
+                lockPlayerRow(conn, uuid);
                 PlayTime existing = selectPlayTimeForUpdate(conn, uuid, server);
 
                 long firstSeen = existing != null ? existing.first() : nowEpochSeconds;
@@ -376,56 +388,94 @@ public final class H2Storage implements Storage {
     public int addPlayTimeBatch(Map<UUID, Long> secondsByUuid, Map<UUID, String> namesByUuid,
                                 String server, long nowEpochSeconds) {
         if (secondsByUuid.isEmpty()) return 0;
-        int persisted = 0;
-        try (Connection conn = dataSource.getConnection()) {
+        int committed = 0;
+        try (Connection conn = openConnection()) {
             boolean originalAutoCommit = conn.getAutoCommit();
             conn.setAutoCommit(false);
             try (PreparedStatement ensurePlayer = conn.prepareStatement(
                     "MERGE INTO " + tables.player() + " (uuid) KEY(uuid) VALUES (?)");
+                 PreparedStatement lockPlayer = conn.prepareStatement(
+                         "SELECT id FROM " + tables.player() + " WHERE uuid = ? FOR UPDATE");
                  PreparedStatement backfillName = conn.prepareStatement(
-                         "UPDATE " + tables.player() + " SET username = ? WHERE uuid = ? AND username IS NULL")) {
+                         "UPDATE " + tables.player() + " SET username = ? WHERE uuid = ? AND username IS NULL");
+                 PreparedStatement selectPt = conn.prepareStatement(
+                         "SELECT pt.first_seen, pt.last_seen, pt.total_seconds, pt.sessions FROM " + tables.playtime() + " pt " +
+                                 "JOIN " + tables.player() + " p ON pt.player_id = p.id WHERE p.uuid = ? AND pt.server = ? FOR UPDATE");
+                 PreparedStatement mergePt = conn.prepareStatement(
+                         "MERGE INTO " + tables.playtime() + " (player_id, server, first_seen, last_seen, total_seconds, sessions) KEY(player_id, server) " +
+                                 "VALUES ((SELECT id FROM " + tables.player() + " WHERE uuid = ?), ?, ?, ?, ?, ?)")) {
                 int chunk = 0;
                 for (Map.Entry<UUID, Long> entry : secondsByUuid.entrySet()) {
                     long sec = entry.getValue();
                     if (sec <= 0) continue;
                     UUID uuid = entry.getKey();
-                    ensurePlayer.setString(1, uuid.toString());
+                    String uuidStr = uuid.toString();
+                    ensurePlayer.setString(1, uuidStr);
                     ensurePlayer.executeUpdate();
+
+                    lockPlayer.setString(1, uuidStr);
+                    try (ResultSet ignored = lockPlayer.executeQuery()) {}
 
                     String name = sanitizeUsername(namesByUuid != null ? namesByUuid.get(uuid) : null);
                     if (name != null) {
                         backfillName.setString(1, name);
-                        backfillName.setString(2, uuid.toString());
+                        backfillName.setString(2, uuidStr);
                         backfillName.executeUpdate();
                     }
 
-                    PlayTime existing = selectPlayTimeForUpdate(conn, uuid, server);
+                    selectPt.setString(1, uuidStr);
+                    selectPt.setString(2, server);
+                    PlayTime existing;
+                    try (ResultSet rs = selectPt.executeQuery()) {
+                        existing = rs.next()
+                                ? new PlayTime(rs.getLong("first_seen"), rs.getLong("last_seen"), rs.getLong("total_seconds"), rs.getInt("sessions"))
+                                : null;
+                    }
+
                     long firstSeen = existing != null ? existing.first() : nowEpochSeconds;
                     long lastSeen = existing != null ? Math.max(existing.last(), nowEpochSeconds) : nowEpochSeconds;
                     long totalSeconds = (existing != null ? existing.total() : 0L) + sec;
                     int sessions = existing != null ? existing.sessions() : 0;
-                    mergePlayTime(conn, uuid, server, firstSeen, lastSeen, totalSeconds, sessions);
 
-                    persisted++;
+                    mergePt.setString(1, uuidStr);
+                    mergePt.setString(2, server);
+                    mergePt.setLong(3, firstSeen);
+                    mergePt.setLong(4, lastSeen);
+                    mergePt.setLong(5, totalSeconds);
+                    mergePt.setInt(6, sessions);
+                    mergePt.executeUpdate();
+
                     chunk++;
                     if (chunk >= 250) {
                         conn.commit();
+                        committed += chunk;
                         chunk = 0;
                     }
                 }
-                if (chunk > 0) conn.commit();
+                if (chunk > 0) {
+                    conn.commit();
+                    committed += chunk;
+                }
             } catch (SQLException e) {
                 try { conn.rollback(); } catch (SQLException rb) { e.addSuppressed(rb); }
                 PluginLog.error(logger, "H2 addPlayTimeBatch", e);
-                return 0;
+                return committed;
             } finally {
                 try { conn.setAutoCommit(originalAutoCommit); } catch (SQLException ignored) {}
             }
         } catch (SQLException e) {
             PluginLog.error(logger, "H2 addPlayTimeBatch", e);
-            return 0;
+            return committed;
         }
-        return persisted;
+        return committed;
+    }
+
+    private void lockPlayerRow(Connection conn, UUID uuid) throws SQLException {
+        try (PreparedStatement stmt = conn.prepareStatement(
+                "SELECT id FROM " + tables.player() + " WHERE uuid = ? FOR UPDATE")) {
+            stmt.setString(1, uuid.toString());
+            try (ResultSet ignored = stmt.executeQuery()) {}
+        }
     }
 
     private PlayTime selectPlayTimeForUpdate(Connection conn, UUID uuid, String server) throws SQLException {
@@ -461,7 +511,7 @@ public final class H2Storage implements Storage {
     public boolean upsertUsername(UUID uuid, String username) {
         String safeName = sanitizeUsername(username);
         if (safeName == null) return false;
-        try (Connection conn = dataSource.getConnection()) {
+        try (Connection conn = openConnection()) {
             boolean originalAutoCommit = conn.getAutoCommit();
             conn.setAutoCommit(false);
             try {
