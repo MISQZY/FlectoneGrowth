@@ -192,15 +192,23 @@ public final class GrowthEngine {
 
             if (config.networkSyncEnabled()) {
                 PlayTime pt = data.playTime();
-                if (freshLoad && config.networkIncludeServer()) {
-                    long now = Instant.now().getEpochSecond();
-                    if (playTimeTracker.recordJoin(uuid, server, now)) {
-                        // Mirror what recordJoin just persisted instead of re-reading it.
-                        pt = pt == null ? new PlayTime(now, now, 0L, 1)
-                                : new PlayTime(pt.first(), now, pt.total(), pt.sessions() + 1);
+                if (config.networkIncludeServer()) {
+                    boolean startingSession = freshLoad || !profile.hasActiveSession();
+                    if (startingSession) {
+                        long now = Instant.now().getEpochSecond();
+                        if (playTimeTracker.recordJoin(uuid, server, now)) {
+                            // Mirror what recordJoin just persisted instead of re-reading it.
+                            pt = pt == null ? new PlayTime(now, now, 0L, 1)
+                                    : new PlayTime(pt.first(), Math.max(pt.last(), now), pt.total(), pt.sessions() + 1);
+                            profile.startSession(System.nanoTime());
+                        }
                     }
+                } else {
+                    profile.clearSession();
                 }
-                if (pt != null) profile.setPlayTime(pt.total(), pt.last(), pt.first(), pt.sessions());
+                if (pt != null) profile.setPlayTime(pt);
+            } else {
+                profile.clearSession();
             }
 
             platform.scheduler().runSync(() -> {
@@ -232,13 +240,13 @@ public final class GrowthEngine {
         PlayerProfile profile = profiles.get(uuid);
         profiles.remove(uuid);
         if (!config.networkSyncEnabled() || !config.networkIncludeServer()) return;
-        if (profile == null || profile.lastCheckpointSeconds() < 0) return;
+        if (profile == null || !profile.hasActiveSession()) return;
 
+        long delta = profile.sessionElapsedSeconds(System.nanoTime());
         long now = Instant.now().getEpochSecond();
-        long newTotal = profile.totalPlayedSeconds() + (now - profile.lastCheckpointSeconds());
         PlayTimeTracker tracker = playTimeTracker;
         String server = serverKey();
-        platform.scheduler().runAsync(() -> tracker.checkpoint(uuid, server, newTotal, now));
+        platform.scheduler().runAsync(() -> tracker.checkpoint(uuid, server, delta, now));
     }
 
     // -----------------------------------------------------------------------
@@ -286,9 +294,8 @@ public final class GrowthEngine {
     private long playedSeconds(PlatformPlayer player, PlayerProfile profile) {
         if (!config.networkSyncEnabled()) return player.playedSeconds();
         if (profile == null) return 0L;
-        if (!config.networkIncludeServer()) return profile.totalPlayedSeconds();
-        if (profile.lastCheckpointSeconds() < 0) return 0L;
-        return profile.totalPlayedSeconds() + (Instant.now().getEpochSecond() - profile.lastCheckpointSeconds());
+        if (!config.networkIncludeServer() || !profile.hasActiveSession()) return profile.totalPlayedSeconds();
+        return profile.totalPlayedSeconds() + profile.sessionElapsedSeconds(System.nanoTime());
     }
 
     /** The playtime bucket key: this server's own id under {@link CoreConfig#networkPerServer()}, or {@code ""} for the one shared network-wide bucket. */

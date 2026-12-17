@@ -40,8 +40,8 @@ public final class PlayTimeTracker {
         loadInto(profile, server);
     }
 
-    /** Checkpoints accumulated total at quit. */
-    public void checkpoint(UUID uuid, String server, long total, long last) {
-        storage.checkpointPlayTime(uuid, server, total, last);
+    /** Checkpoints session elapsed delta seconds at quit or shutdown. */
+    public void checkpoint(UUID uuid, String server, long deltaSeconds, long nowEpochSeconds) {
+        storage.checkpointPlayTime(uuid, server, Math.max(0L, deltaSeconds), nowEpochSeconds);
     }
 }
