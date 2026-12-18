@@ -84,7 +84,7 @@ public final class FlectoneGrowthPlugin extends JavaPlugin {
         updateNotifier.checkAsync();
 
         Bukkit.getPluginManager().registerEvents(
-                new PlayerConnectionListener(this, core.growthEngine(), updateNotifier), this);
+                new PlayerConnectionListener(scheduler, core.growthEngine(), updateNotifier), this);
 
         new CommandRegistry(this, core);
 
@@ -260,7 +260,7 @@ public final class FlectoneGrowthPlugin extends JavaPlugin {
         // never repeated from this plugin's own /flectonegrowth reload path (see
         // FlectonePulseLifecycleListener's class javadoc for why a second call
         // would double up event handling instead of just refreshing state).
-        pulseLifecycleListener = FlectonePulseLifecycleListener.registerOnce(this, () -> this.integrationsConfig, () -> this.serverId);
+        pulseLifecycleListener = FlectonePulseLifecycleListener.registerOnce(this, scheduler, () -> this.integrationsConfig, () -> this.serverId);
 
         return FlectoneGrowthCore.bootstrap(platform, messenger, this::findOnline,
                 new ConfigBundle(mainConfig, loadConfig("gender.yml"), loadAllMessages(), integrationsConfig,

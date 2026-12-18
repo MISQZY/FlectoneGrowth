@@ -1,8 +1,8 @@
 package org.misqzy.flectonegrowth.bukkit.integration;
 
 import net.flectone.pulse.file.FileFacade;
-import org.bukkit.Bukkit;
 import org.bukkit.plugin.java.JavaPlugin;
+import org.misqzy.flectonegrowth.bukkit.BukkitScheduler;
 import org.misqzy.flectonegrowth.bukkit.config.ServerIdProvisioner;
 import org.misqzy.flectonegrowth.common.config.ConfigView;
 
@@ -39,14 +39,8 @@ public final class FlectonePulseHealthCheck {
      * Safe from any thread: off the main thread it re-schedules itself there (Bukkit's plugin manager is main-thread-only).
      */
     public static void logSummary(JavaPlugin plugin, ConfigView integrations, String activeServerId) {
-        if (!Bukkit.isPrimaryThread()) {
-            if (plugin.isEnabled()) {
-                try {
-                    Bukkit.getScheduler().runTask(plugin, () -> logSummary(plugin, integrations, activeServerId));
-                } catch (RuntimeException ignored) {
-                    // Plugin disabled between check and schedule
-                }
-            }
+        if (!BukkitScheduler.isGlobalThread()) {
+            BukkitScheduler.runGlobal(plugin, () -> logSummary(plugin, integrations, activeServerId));
             return;
         }
         if (integrations == null) return;

@@ -1,7 +1,6 @@
 package org.misqzy.flectonegrowth.bukkit.listener;
 
 import lombok.RequiredArgsConstructor;
-import org.bukkit.Bukkit;
 import org.bukkit.entity.Player;
 import org.bukkit.event.EventHandler;
 import org.bukkit.event.EventPriority;
@@ -11,11 +10,10 @@ import org.bukkit.event.player.PlayerJoinEvent;
 import org.bukkit.event.player.PlayerLocaleChangeEvent;
 import org.bukkit.event.player.PlayerQuitEvent;
 import org.bukkit.event.player.PlayerRespawnEvent;
-import org.bukkit.plugin.IllegalPluginAccessException;
-import org.bukkit.plugin.java.JavaPlugin;
 import org.misqzy.flectonegrowth.bukkit.BukkitPlayerAdapter;
 import org.misqzy.flectonegrowth.bukkit.GrowthBlockCache;
 import org.misqzy.flectonegrowth.bukkit.UpdateNotifier;
+import org.misqzy.flectonegrowth.common.platform.Scheduler;
 import org.misqzy.flectonegrowth.common.service.GrowthEngine;
 
 import java.util.UUID;
@@ -28,7 +26,7 @@ import java.util.UUID;
 @RequiredArgsConstructor
 public final class PlayerConnectionListener implements Listener {
 
-    private final JavaPlugin plugin;
+    private final Scheduler scheduler;
     private final GrowthEngine growthEngine;
     private final UpdateNotifier updateNotifier;
 
@@ -64,14 +62,9 @@ public final class PlayerConnectionListener implements Listener {
         // The scale attribute's base value can be reset back to default as part of
         // respawn or multi-world plugins; scheduling one tick later is what sticks.
         GrowthBlockCache.forget(player.getUniqueId());
-        if (!plugin.isEnabled()) return;
-        try {
-            Bukkit.getScheduler().runTask(plugin, () -> {
-                if (!player.isOnline()) return;
-                growthEngine.reapplyIfLoaded(new BukkitPlayerAdapter(player));
-            });
-        } catch (IllegalPluginAccessException ignored) {
-            // Plugin disabled between check and schedule
-        }
+        scheduler.runForPlayerDelayed(player.getUniqueId(), () -> {
+            if (!player.isOnline()) return;
+            growthEngine.reapplyIfLoaded(new BukkitPlayerAdapter(player));
+        }, 1L);
     }
 }

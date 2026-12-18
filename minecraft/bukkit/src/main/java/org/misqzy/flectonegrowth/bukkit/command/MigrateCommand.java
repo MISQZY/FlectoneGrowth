@@ -11,6 +11,7 @@ import org.incendo.cloud.annotations.Command;
 import org.incendo.cloud.annotations.CommandDescription;
 import org.incendo.cloud.annotations.Permission;
 import org.misqzy.flectonegrowth.bukkit.BukkitPlayerAdapter;
+import org.misqzy.flectonegrowth.bukkit.BukkitScheduler;
 import org.misqzy.flectonegrowth.bukkit.FlectoneGrowthMessages;
 import org.misqzy.flectonegrowth.bukkit.FlectoneGrowthPlugin;
 import org.misqzy.flectonegrowth.common.di.FlectoneGrowthCore;
@@ -29,10 +30,13 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.DirectoryStream;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
@@ -63,19 +67,57 @@ public final class MigrateCommand {
 
         boolean handedOff = false;
         try {
-            // Snapshot live online players on the main thread (never touch CraftPlayer#getStatistic off-thread).
-            Map<UUID, Long> onlineSeconds = new HashMap<>();
-            Map<UUID, String> onlineNames = new HashMap<>();
-            for (Player player : Bukkit.getOnlinePlayers()) {
-                long seconds = player.getStatistic(Statistic.PLAY_ONE_MINUTE) / TICKS_PER_SECOND;
-                onlineSeconds.put(player.getUniqueId(), seconds);
-                onlineNames.put(player.getUniqueId(), player.getName());
-            }
-
             File statsDir = primaryStatsDir();
             if (!plugin.isEnabled()) return;
 
-            core.scheduler().runAsync(() -> {
+            if (BukkitScheduler.isFolia()) {
+                // On Folia, each player's statistic must be read on that player's owning region thread.
+                Map<UUID, Long> onlineSeconds = new ConcurrentHashMap<>();
+                Map<UUID, String> onlineNames = new ConcurrentHashMap<>();
+                List<CompletableFuture<Void>> futures = new ArrayList<>();
+                for (Player player : Bukkit.getOnlinePlayers()) {
+                    UUID uuid = player.getUniqueId();
+                    CompletableFuture<Void> f = new CompletableFuture<>();
+                    futures.add(f);
+                    core.scheduler().runForPlayer(uuid, () -> {
+                        try {
+                            if (player.isOnline()) {
+                                onlineSeconds.put(uuid, player.getStatistic(Statistic.PLAY_ONE_MINUTE) / TICKS_PER_SECOND);
+                                onlineNames.put(uuid, player.getName());
+                            }
+                        } finally {
+                            f.complete(null);
+                        }
+                    });
+                }
+                CompletableFuture.allOf(futures.toArray(CompletableFuture[]::new))
+                        .whenComplete((ignored, err) -> runAsyncPlaytimeMigration(sender, statsDir, onlineSeconds, onlineNames));
+            } else {
+                // On classic Spigot/Paper, snapshot all online players directly on the main thread.
+                Map<UUID, Long> onlineSeconds = new HashMap<>();
+                Map<UUID, String> onlineNames = new HashMap<>();
+                for (Player player : Bukkit.getOnlinePlayers()) {
+                    long seconds = player.getStatistic(Statistic.PLAY_ONE_MINUTE) / TICKS_PER_SECOND;
+                    onlineSeconds.put(player.getUniqueId(), seconds);
+                    onlineNames.put(player.getUniqueId(), player.getName());
+                }
+                runAsyncPlaytimeMigration(sender, statsDir, onlineSeconds, onlineNames);
+            }
+            handedOff = true;
+        } finally {
+            if (!handedOff) {
+                migrationInProgress.set(false);
+            }
+        }
+    }
+
+    private void runAsyncPlaytimeMigration(CommandSender sender, File statsDir,
+                                           Map<UUID, Long> onlineSeconds, Map<UUID, String> onlineNames) {
+        if (!plugin.isEnabled()) {
+            migrationInProgress.set(false);
+            return;
+        }
+        core.scheduler().runAsync(() -> {
                 try {
                     Map<UUID, Long> secondsByUuid = new HashMap<>();
                     Map<UUID, String> namesByUuid = new HashMap<>(onlineNames);
@@ -154,12 +196,6 @@ public final class MigrateCommand {
                     migrationInProgress.set(false);
                 }
             });
-            handedOff = true;
-        } finally {
-            if (!handedOff) {
-                migrationInProgress.set(false);
-            }
-        }
     }
 
     @Command("flectonegrowth|fg migrate storage <from> <to>")

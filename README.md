@@ -139,9 +139,10 @@ client-side mod.
 
 Install the distributable JAR on every backend server (and drop the same
 universal JAR — or the standalone lightweight `FlectoneGrowth-Velocity`
-JAR — into Velocity's `plugins/` folder if you run a proxy). There is no
-BungeeCord support; Velocity is the only supported proxy. Folia is not
-supported.
+JAR — into Velocity's `plugins/` folder if you run a proxy). Supports Spigot,
+Paper, Purpur, and Folia (`GlobalRegionScheduler` / `EntityScheduler` /
+`AsyncScheduler`). There is no BungeeCord support; Velocity is the only
+supported proxy.
 
 ## Commands
 

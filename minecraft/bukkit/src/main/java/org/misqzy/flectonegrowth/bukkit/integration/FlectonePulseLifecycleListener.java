@@ -13,8 +13,9 @@ import org.bukkit.event.Listener;
 import org.bukkit.event.server.PluginDisableEvent;
 import org.bukkit.event.server.PluginEnableEvent;
 import org.bukkit.plugin.java.JavaPlugin;
-import org.bukkit.scheduler.BukkitTask;
 import org.misqzy.flectonegrowth.common.config.ConfigView;
+import org.misqzy.flectonegrowth.common.platform.ScheduledTask;
+import org.misqzy.flectonegrowth.common.platform.Scheduler;
 
 import java.lang.ref.WeakReference;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -44,21 +45,24 @@ import java.util.logging.Logger;
  */
 public final class FlectonePulseLifecycleListener implements Listener {
 
-    private static final long POLL_PERIOD_TICKS = 20L;
+    private static final long POLL_PERIOD_MILLIS = 1_000L;
     private static final int MAX_POLLS = 60;
 
     /** Set from this plugin's onDisable: FlectonePulse has no unregister-one API, so already-registered handlers just go inert. */
     private volatile boolean disabled;
 
     private final JavaPlugin plugin;
+    private final Scheduler scheduler;
     private final Supplier<ConfigView> integrationsConfig;
     private final Supplier<String> activeServerId;
     private final AtomicBoolean registered = new AtomicBoolean();
-    private volatile BukkitTask pollTask;
+    private volatile ScheduledTask pollTask;
     private int polls;
 
-    private FlectonePulseLifecycleListener(JavaPlugin plugin, Supplier<ConfigView> integrationsConfig, Supplier<String> activeServerId) {
+    private FlectonePulseLifecycleListener(JavaPlugin plugin, Scheduler scheduler,
+                                           Supplier<ConfigView> integrationsConfig, Supplier<String> activeServerId) {
         this.plugin = plugin;
+        this.scheduler = scheduler;
         this.integrationsConfig = integrationsConfig;
         this.activeServerId = activeServerId;
     }
@@ -70,9 +74,10 @@ public final class FlectonePulseLifecycleListener implements Listener {
      */
     public static FlectonePulseLifecycleListener registerOnce(
             JavaPlugin plugin,
+            Scheduler scheduler,
             Supplier<ConfigView> integrationsConfig,
             Supplier<String> activeServerId) {
-        FlectonePulseLifecycleListener listener = new FlectonePulseLifecycleListener(plugin, integrationsConfig, activeServerId);
+        FlectonePulseLifecycleListener listener = new FlectonePulseLifecycleListener(plugin, scheduler, integrationsConfig, activeServerId);
         Bukkit.getPluginManager().registerEvents(listener, plugin);
         if (!listener.tryRegister(false) && FlectonePulseAccess.isPluginEnabled()) {
             listener.startPolling();
@@ -131,7 +136,7 @@ public final class FlectonePulseLifecycleListener implements Listener {
     private void startPolling() {
         if (registered.get() || pollTask != null || !plugin.isEnabled()) return;
         polls = 0;
-        pollTask = Bukkit.getScheduler().runTaskTimer(plugin, () -> {
+        pollTask = scheduler.runSyncTimer(() -> {
             if (!plugin.isEnabled() || tryRegister(true)) {
                 cancelPolling();
             } else if (++polls >= MAX_POLLS) {
@@ -139,24 +144,20 @@ public final class FlectonePulseLifecycleListener implements Listener {
                 plugin.getLogger().warning("FlectonePulse did not become ready within " + MAX_POLLS
                         + "s; its reloads won't refresh the integration status.");
             }
-        }, POLL_PERIOD_TICKS, POLL_PERIOD_TICKS);
+        }, POLL_PERIOD_MILLIS, POLL_PERIOD_MILLIS);
     }
 
     private void cancelPolling() {
-        BukkitTask task = pollTask;
+        ScheduledTask task = pollTask;
         pollTask = null;
         if (task != null) task.cancel();
     }
 
-    /** One tick later, so FlectonePulse has finished flipping its ready flag after the event that triggered this. */
+    /** Deferred onto the global thread so FlectonePulse has finished flipping its ready flag after the event that triggered this. */
     private void logSummaryLater() {
         if (disabled || !plugin.isEnabled()) return;
-        try {
-            Bukkit.getScheduler().runTask(plugin, () ->
-                    FlectonePulseHealthCheck.logSummary(plugin, integrationsConfig.get(), activeServerId.get()));
-        } catch (RuntimeException ignored) {
-            // Plugin disabled between check and schedule
-        }
+        scheduler.runSync(() ->
+                FlectonePulseHealthCheck.logSummary(plugin, integrationsConfig.get(), activeServerId.get()));
     }
 
     /** Takes only JDK types: Bukkit reflects over every declared method of this class, so no FlectonePulse type may appear in any signature here. */

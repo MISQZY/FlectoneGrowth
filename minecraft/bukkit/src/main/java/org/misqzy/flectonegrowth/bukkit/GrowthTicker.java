@@ -40,6 +40,18 @@ public final class GrowthTicker {
     }
 
     private void tick() {
+        if (BukkitScheduler.isFolia()) {
+            // On Folia, each player may live on a different region thread: dispatch per-entity
+            // so attribute, statistic, and block collision reads happen on the owning region.
+            for (org.bukkit.entity.Player player : Bukkit.getOnlinePlayers()) {
+                scheduler.runForPlayer(player.getUniqueId(), () -> {
+                    if (player.isOnline()) {
+                        growthEngine.tickPlayer(new BukkitPlayerAdapter(player));
+                    }
+                });
+            }
+            return;
+        }
         List<PlatformPlayer> online = Bukkit.getOnlinePlayers().stream()
                 .<PlatformPlayer>map(BukkitPlayerAdapter::new)
                 .toList();

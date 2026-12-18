@@ -2,6 +2,7 @@ name: FlectoneGrowth
 version: '${pluginVersion}'
 main: org.misqzy.flectonegrowth.bukkit.FlectoneGrowthPlugin
 api-version: '1.20.5'
+folia-supported: true
 authors: [MISQZY]
 description: Gradual player height/scale growth with per-gender caps and optional cross-server sync.
 softdepend: [PlaceholderAPI, FlectonePulse]

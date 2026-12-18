@@ -134,18 +134,33 @@ public final class GrowthEngine {
 
         long nowNanos = System.nanoTime();
         for (PlatformPlayer player : onlinePlayers) {
-            PlayerProfile profile = profiles.get(player.uuid());
-            if (profile == null) continue;
-            if (!s.config().networkSyncEnabled()) {
-                profile.sampleLocalPlaytime(player.playedSeconds(), nowNanos);
-            }
-            // Custom-scale players have a fixed height that does not change over time;
-            // skip both the block collision scan and redundant attribute updates.
-            if (profile.hasCustomScale()) continue;
-            if (isAtMaxGrowth(s, player, profile)) continue;
-            if (s.config().pauseWhenBoxedIn() && player.isGrowthBlocked()) continue;
-            applyScaleInternal(s, player, profile, true, ScaleChangeReason.GROWTH_TICK);
+            tickPlayerInternal(s, player, nowNanos);
         }
+    }
+
+    /**
+     * Ticks a single online player on the thread that owns that player's entity
+     * (used by Folia's per-entity region scheduler).
+     */
+    public void tickPlayer(PlatformPlayer player) {
+        if (player == null || !player.isOnline()) return;
+        EngineState s = this.state;
+        if (s.config().networkSyncEnabled() && !s.config().networkIncludeServer()) return;
+        tickPlayerInternal(s, player, System.nanoTime());
+    }
+
+    private void tickPlayerInternal(EngineState s, PlatformPlayer player, long nowNanos) {
+        PlayerProfile profile = profiles.get(player.uuid());
+        if (profile == null) return;
+        if (!s.config().networkSyncEnabled()) {
+            profile.sampleLocalPlaytime(player.playedSeconds(), nowNanos);
+        }
+        // Custom-scale players have a fixed height that does not change over time;
+        // skip both the block collision scan and redundant attribute updates.
+        if (profile.hasCustomScale()) return;
+        if (isAtMaxGrowth(s, player, profile)) return;
+        if (s.config().pauseWhenBoxedIn() && player.isGrowthBlocked()) return;
+        applyScaleInternal(s, player, profile, true, ScaleChangeReason.GROWTH_TICK);
     }
 
     /** Whether {@code uuid}'s profile has finished loading and is currently tracked in memory. */
@@ -183,7 +198,7 @@ public final class GrowthEngine {
             StoredPlayerData stored = s.storage().loadStoredData(uuid, server);
             // Transient DB failure during an in-place reload must not wipe a valid online profile.
             if (!isJoin && stored == null && existing != null) {
-                platform.scheduler().runSync(() -> {
+                platform.scheduler().runForPlayer(uuid, () -> {
                     if (player.isOnline() && profiles.contains(uuid)) applyScale(player, ScaleChangeReason.RELOAD);
                     if (onLoaded != null) onLoaded.run();
                 });
@@ -239,7 +254,7 @@ public final class GrowthEngine {
                 loaded.clearSession();
             }
 
-            platform.scheduler().runSync(() -> {
+            platform.scheduler().runForPlayer(uuid, () -> {
                 if (!player.isOnline()) return;
                 String locale = player.locale();
                 if (locale != null && !locale.isBlank()) {
@@ -587,12 +602,12 @@ public final class GrowthEngine {
             double curMax = maxScaleFor(s, authoritativeGender);
             OptionalDouble validated = ScaleMath.clampToRange(scale, curMin, curMax);
             if (validated.isEmpty()) {
-                platform.scheduler().runSync(() -> { if (onOutOfRange != null) onOutOfRange.run(); });
+                platform.scheduler().runForPlayer(uuid, () -> { if (onOutOfRange != null) onOutOfRange.run(); });
                 return;
             }
             double finalScale = validated.getAsDouble();
             boolean ok = s.storage().setCustomScale(uuid, finalScale);
-            platform.scheduler().runSync(() -> {
+            platform.scheduler().runForPlayer(uuid, () -> {
                 if (ok) {
                     PlayerProfile live = profiles.get(uuid);
                     if (live != null) {
@@ -613,7 +628,7 @@ public final class GrowthEngine {
         runSerialized(uuid, () -> {
             EngineState s = this.state;
             boolean ok = s.storage().removeCustomScale(uuid);
-            platform.scheduler().runSync(() -> {
+            platform.scheduler().runForPlayer(uuid, () -> {
                 if (ok) {
                     PlayerProfile live = profiles.get(uuid);
                     if (live != null) {
@@ -647,7 +662,7 @@ public final class GrowthEngine {
             Gender resolved = s.genderRegistry().resolve(gender.key());
             boolean ok = s.storage().setGenderKey(uuid, resolved.key());
             if (!ok) {
-                platform.scheduler().runSync(() -> { if (onFailure != null) onFailure.run(); });
+                platform.scheduler().runForPlayer(uuid, () -> { if (onFailure != null) onFailure.run(); });
                 return;
             }
 
@@ -655,7 +670,7 @@ public final class GrowthEngine {
             Double currentCustom = s.storage().getCustomScale(uuid);
             boolean scaleClamped = clampCustomScaleForNewGender(s.storage(), uuid, resolved, currentCustom, newMax);
 
-            platform.scheduler().runSync(() -> {
+            platform.scheduler().runForPlayer(uuid, () -> {
                 PlayerProfile live = profiles.get(uuid);
                 if (live != null) {
                     Gender previousGender = live.gender();
@@ -846,7 +861,7 @@ public final class GrowthEngine {
                         ? Math.max(min, Math.min(authoritativeScale, max))
                         : null;
 
-                platform.scheduler().runSync(() -> {
+                platform.scheduler().runForPlayer(uuid, () -> {
                     PlayerProfile profile = profiles.get(uuid);
                     if (profile == null) return;
                     Gender previousGender = profile.gender();
