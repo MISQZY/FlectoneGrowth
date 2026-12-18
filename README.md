@@ -1,170 +1,157 @@
-# FlectoneGrowth
+<div align="center">
+  <h3>
+    <a href="README.md">EN</a> |
+    <a href="README-RU.md">RU</a>
+  </h3>
+</div>
 
-FlectoneGrowth is a Minecraft server plugin that grows a player's in-game
-height gradually over played time, instead of every player being the same
-fixed size from the moment they join. Height is applied through the vanilla
-scale attribute, so it works with any resource pack or skin and needs no
-client-side mod.
+<div align="center">
+  <a href="https://github.com/MISQZY/FlectoneGrowth/releases"><img src="https://flectone.net/assets/badges/bukkit.webp" alt="bukkit"></a>
+  <a href="https://github.com/MISQZY/FlectoneGrowth/releases"><img src="https://flectone.net/assets/badges/spigot.webp" alt="spigot"></a>
+  <a href="https://github.com/MISQZY/FlectoneGrowth/releases"><img src="https://flectone.net/assets/badges/paper.webp" alt="paper"></a>
+  <a href="https://github.com/MISQZY/FlectoneGrowth/releases"><img src="https://flectone.net/assets/badges/purpur.webp" alt="purpur"></a>
+  <a href="https://github.com/MISQZY/FlectoneGrowth/releases"><img src="https://flectone.net/assets/badges/folia.webp" alt="folia"></a>
+  <a href="https://github.com/MISQZY/FlectoneGrowth/releases"><img src="https://flectone.net/assets/badges/velocity.webp" alt="velocity"></a>
 
-## Requirements
+  <h1>FlectoneGrowth – Grow Naturally Over Time!</h1>
 
-- **Java:** 21 or newer
-- **Server:** Minecraft 1.20.5+ (Spigot, CraftBukkit, Paper, Purpur, Folia, or other Bukkit-API forks)
-- **Proxy (optional):** Velocity 3.4+ / 4.x (for live cross-server sync)
+  <a href="https://github.com/MISQZY/FlectoneGrowth/releases"><img src="https://img.shields.io/github/v/release/MISQZY/FlectoneGrowth?include_prereleases&style=for-the-badge&color=5494FF&label=Release" alt="Release"></a>
+  <a href="https://github.com/MISQZY/FlectoneGrowth/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/MISQZY/FlectoneGrowth/ci.yml?branch=master&style=for-the-badge&label=CI" alt="CI"></a>
+  <a href="Release.md"><img src="https://img.shields.io/badge/Changelog-Release.md-A6D8FF?style=for-the-badge" alt="Changelog"></a>
+  <img src="https://img.shields.io/badge/Java-21%2B-orange?style=for-the-badge" alt="Java 21+">
+  <img src="https://img.shields.io/badge/Minecraft-1.20.5%2B-brightgreen?style=for-the-badge" alt="Minecraft 1.20.5+">
+</div>
 
-## Features
+## What Is FlectoneGrowth?
 
-### Growth
+FlectoneGrowth is a **Minecraft server plugin** that grows a player's in-game height gradually over **played time**, instead of every player being the same fixed size from the moment they join. Height is applied via the vanilla `minecraft:scale` attribute — no client-side mods or resource packs required, and full compatibility with any skin or texture pack.
 
-- **Gradual growth over played time.** Each player grows from a configurable
-  minimum height toward a maximum, linearly, based on time spent online —
-  not real-world offline calendar time. Growth can also pause automatically
-  while a player is boxed in by a ceiling or opposing solid walls
-  (`growth.pause-when-boxed-in`).
-- **Fixed or randomized growth duration.** Either every player takes the
-  same configured number of minutes to reach full height
-  (`growth.time-minutes`), or — if a min/max range is configured instead
-  (`growth.time-min-minutes` / `growth.time-max-minutes`) — each player is
-  assigned their own random target on first join, persisted so it stays the
-  same across restarts.
-- **Per-gender height caps.** Gender types are fully configurable in
-  `gender.yml` — add, rename, or alias as many as you like, each with its
-  own maximum height — or turn the whole gender system off and use one
-  shared cap for everyone.
-- **Manual overrides.** Players (or admins, for other players) can set an
-  exact custom height at any time, which is then respected as-is instead of
-  being overwritten by the growth curve. Setting a gender that caps below an
-  existing custom height clamps it down automatically.
+Clean defaults for quick setup, deep configuration for networks and roleplay servers.
 
-### Networks and cross-server play
+### Why FlectoneGrowth instead of other scale/height plugins?
 
-- **Centralized playtime tracking.** On a network sharing one database
-  (`network.sync-enabled: true`), a player's growth-driving playtime is
-  tracked centrally instead of separately per server, so splitting time
-  between backend servers doesn't desync their growth. Two settings apply
-  per server, not network-wide:
-  - `network.per-server` — track this server's played time in its own
-    bucket instead of contributing to one network-wide total.
-  - `network.include-server` — whether time spent on this server counts
-    toward growth at all; set to `false` on a hub/lobby so idling there
-    doesn't help a player grow.
-- **Live cross-server sync.** A lightweight Velocity proxy relay
-  (`minecraft/velocity`) propagates cache-invalidation signals between
-  backend servers immediately so sibling servers re-read authoritative state
-  from the shared database instead of waiting for a player to reconnect.
-  Optional: skip the proxy install entirely on a single-server setup.
-- **FlectonePulse-aware.** If FlectonePulse is installed, FlectoneGrowth can
-  reuse its configured server identifier (through its stable Java API),
-  route chat messages through FlectonePulse's own delivery pipeline, and
-  match its `<fcolor:N>` color palette. Each of these is toggled
-  independently in `integrations.yml`.
+| Feature | FlectoneGrowth | Typical scale plugin |
+|---|:---:|:---:|
+| Gradual growth over actual online playtime (not offline calendar time) | ✅ | ❌ |
+| Fixed or per-player randomized growth duration (persisted across restarts) | ✅ | ❌ |
+| Configurable gender system with custom per-gender height caps & aliases | ✅ | ❌ |
+| Auto-pause growth when boxed in by ceilings or opposing solid walls | ✅ | ❌ |
+| Works on Bukkit, Spigot, Paper, Purpur, and **Folia** (`EntityScheduler`) | ✅ | ⚠️ (rarely Folia) |
+| Built-in **Velocity** relay & centralized cross-server playtime tracking | ✅ | ❌ |
+| Per-player Minecraft client language detection (`en`, `ru`, custom locales) | ✅ | ❌ |
+| 4 storage backends (H2, MySQL, MariaDB, YAML) + live `/fg migrate storage` | ✅ | ⚠️ (usually 1–2) |
+| Lazy SHA-256-verified SQL driver loading via Libby (~3 MB universal JAR) | ✅ | ❌ |
+| Thread-safe PlaceholderAPI (14 placeholders, offline players) & Java API + Events | ✅ | ⚠️ (sync-only) |
+| Native **FlectonePulse** integration (`<fcolor:N>`, server ID, message dispatch) | ✅ | ❌ |
+| Comment-preserving automatic config & database migrations | ✅ | ❌ |
+| Zero client mods or resource packs needed | ✅ | ✅ |
 
-### Storage
+### Requirements
 
-- **Four backends:** H2 (embedded single-JVM, zero external DB setup, the default),
-  MySQL, MariaDB, or plain YAML files — switch with `storage.type`.
-- **Lazy runtime SQL driver loading.** To keep the distributable JAR lightweight (~3 MB),
-  the JDBC driver for the configured SQL backend (`H2`, `MYSQL`, or `MARIADB`) is downloaded
-  once from Maven Central via Flectone's Libby fork into `plugins/FlectoneGrowth/libs/`,
-  verified against a pinned SHA-256 checksum, and loaded inside an isolated classloader.
-  Air-gapped/offline servers can place the driver JAR manually at the path logged on startup
-  (or switch `storage.type` to `YAML`).
-- **Configurable table prefix.** `storage.database.table-prefix` (default
-  `flectonegrowth`, separator added automatically) lets a network sharing
-  one physical MySQL/MariaDB/H2 database run multiple FlectoneGrowth
-  instances side by side without their tables colliding. Legacy
-  `playergrowth_*` tables from pre-rebrand installs are renamed automatically
-  when using the default `flectonegrowth` prefix.
-- **Configurable connection parameters.** `storage.database.params` lets you
-  override the JDBC URL's query string (e.g.
-  `sslMode=REQUIRED&characterEncoding=utf8` for MySQL or
-  `sslMode=verify-full&timezone=UTC` for MariaDB) instead of using the
-  built-in defaults. Only a strict allowlist of safe TLS, encoding, timezone,
-  timeout, and statement/batching parameters is accepted.
-- **Automatic fallback.** If the configured backend fails to initialize on
-  startup, FlectoneGrowth falls back to YAML storage and logs a warning
-  instead of leaving the plugin half-broken.
+**Java 21 or newer** is required on every platform.
 
-### Integrations
+| Platform | Supported Versions | Notes |
+|---|---|---|
+| **Bukkit / Spigot / Paper / Purpur** | 1.20.5 – 1.21.x / 26.2 | Dynamic `Registry.ATTRIBUTE` resolution (`scale` / `generic.scale`) |
+| **Folia** | 1.20.5 – Latest | Uses `GlobalRegionScheduler`, `EntityScheduler`, and `AsyncScheduler` |
+| **Velocity** *(optional)* | 3.4+ / 4.x | Live cross-server cache-invalidation relay (no BungeeCord support) |
 
-- **PlaceholderAPI support.** 14 `%flectonegrowth_*%` placeholders (listed
-  below and via `/papi info flectonegrowth`), safe to evaluate from async
-  chat/TAB/scoreboard threads and supporting offline players too.
-- **API for other plugins.** A typed, read-only Java API
-  (`FlectoneGrowthAPI`) registered through Bukkit's `ServicesManager`,
-  plus Bukkit events (`PlayerScaleChangeEvent`, `PlayerGenderChangeEvent`,
-  `PlayerMaxGrowthReachedEvent` in `org.misqzy.flectonegrowth.bukkit.api.event`).
-  Per-player API methods read thread-safe in-memory snapshots (safe from main
-  and async threads) and return `Optional`/`OptionalLong` for currently
-  online, loaded players (empty when offline or still loading).
-- **Per-integration toggles.** `integrations.yml` lets you turn off
-  PlaceholderAPI support or any individual part of the FlectonePulse
-  integration independently. Everything defaults to on.
+> **Installation:** Drop the universal `FlectoneGrowth-Bukkit-<version>.jar` into every backend server's `plugins/` folder. If you run a Velocity proxy and want live cross-server sync, drop either the same universal JAR or the standalone lightweight `FlectoneGrowth-Velocity-<version>.jar` into Velocity's `plugins/` folder (the Velocity relay needs no config files).
 
-### Messages and locale
+### Configuration Files
 
-- **Localized messages.** Bundled English (`en`) and Russian (`ru`)
-  translations, fully MiniMessage-formatted; more locales can be added by
-  dropping in another `messages_<locale>.yml` (missing keys cascade back to
-  the configured default locale and English).
-- **Per-player locale.** Each player sees messages in their own Minecraft
-  client language when a matching translation file is loaded, falling back
-  to `config.yml`'s configured `locale` otherwise (and for console senders).
-- **Theme colors.** Every message supports `<primary>`/`<secondary>`
-  theme-color tags configurable in `config.yml`, alongside `<fcolor:N>` and
-  standard MiniMessage tags.
-
-### Operations
-
-- **Safe config/database migrations.** Upgrading merges newly added config
-  keys automatically without discarding customizations or comments (after
-  backing up files into `backups/`), and applies idempotent database schema
-  migrations automatically.
-- **Update notifications.** Checks GitHub tags once on startup for a newer
-  stable version; if one exists, warns in console and notifies players with
-  `flectonegrowth.update-notify` (default: op) on join. Disable with
-  `update-checker.enabled: false`.
-- **Live reload.** `/flectonegrowth reload` re-reads `config.yml`,
-  `gender.yml`, `integrations.yml`, and `localizations/messages_*.yml` off
-  the main thread, updates PlaceholderAPI registration, and refreshes
-  already-online players. Toggling `network.sync-enabled` or changing
-  `server` / `flectonepulse.server-id` still requires a server restart.
-
-## Supported platforms
-
-| Module | Use when... |
+| File | Purpose |
 |---|---|
-| `minecraft/bukkit` | Your backend server — works unmodified on Spigot, CraftBukkit, Paper, Purpur, and any other Bukkit-API server software. Detects Paper's native Adventure support at runtime (compatible across MC 1.20.5–1.21.x and 26.2). |
-| `minecraft/velocity` | You run a Velocity proxy and want live cross-server sync between backend servers. Optional — skip it on a single-server setup. Has no configuration files of its own. |
+| `config.yml` | Server ID, growth curve/bounds, theme colors, storage backend, network sync, update checker |
+| `gender.yml` | Gender types, aliases, per-gender maximum height caps (or disable genders globally) |
+| `integrations.yml` | Independent toggles for PlaceholderAPI and each FlectonePulse submodule |
+| `localizations/messages_<locale>.yml` | Per-language MiniMessage translations (`en` and `ru` bundled; drop more freely) |
 
-Install the distributable JAR on every backend server (and drop the same
-universal JAR — or the standalone lightweight `FlectoneGrowth-Velocity`
-JAR — into Velocity's `plugins/` folder if you run a proxy). Supports Spigot,
-Paper, Purpur, and Folia (`GlobalRegionScheduler` / `EntityScheduler` /
-`AsyncScheduler`). There is no BungeeCord support; Velocity is the only
-supported proxy.
+All configuration files are commented in place, regenerate automatically if deleted, and migrate forward on version upgrades (with timestamped backups in `backups/`) without losing comments or custom edits.
 
-## Commands
+---
+
+## 🌱 Gradual Growth & Gender System
+
+- **Linear playtime growth.** Players grow smoothly from `scale.min` to their gender's max scale over online playtime. Growth automatically pauses while boxed in by a ceiling or opposing solid walls (`growth.pause-when-boxed-in: true`).
+- **Fixed or randomized target duration.** Use a single `growth.time-minutes` for everyone, or set `growth.time-min-minutes` / `growth.time-max-minutes` so each player rolls their own persistent growth duration on first join.
+- **Custom genders & manual overrides.** Define any number of genders in `gender.yml` — or override any player's height manually with `/height`. Switching to a gender with a lower cap clamps an existing custom height automatically.
+
+```yaml
+enabled: true
+default: male
+
+types:
+  male:
+    max-scale: 1.0
+    aliases: [m, man, boy]
+  female:
+    max-scale: 0.9
+    aliases: [f, woman, girl]
+```
+
+## 🌐 Cross-Server Sync & Velocity Network
+
+When `network.sync-enabled: true` is enabled with a shared MySQL/MariaDB database:
+
+- **Centralized playtime tracking.** Splitting playtime across backend servers stays consistent — no double-counting or desync.
+- **Live cache invalidation.** Changes to height or gender broadcast an invalidation hint through the Velocity relay so sibling servers immediately re-read authoritative state from the database.
+
+| Option | Scope | Behavior |
+|---|---|---|
+| `network.sync-enabled` | Network | Enables centralized playtime tracking and Velocity sync relay (requires restart) |
+| `network.per-server` | Per-server | Track this server's playtime in its own bucket instead of the shared network total |
+| `network.include-server` | Per-server | Set to `false` on lobbies/hubs so idling there does not advance growth |
+
+## 🗄️ Storage Backends & Migrations
+
+| Backend | Setup | Notes |
+|---|---|---|
+| **H2** *(default)* | Zero external setup | Embedded single-JVM mode (`data/flectonegrowth`), no open TCP ports |
+| **MySQL** | Shared DB | Recommended for multi-server Velocity networks (HikariCP pool) |
+| **MariaDB** | Shared DB | Recommended for multi-server Velocity networks (HikariCP pool) |
+| **YAML** | Flat file | Debounced snapshot persistence (2s coalescing + flush on shutdown) & automatic fallback |
+
+- **Lazy JDBC driver downloads.** H2, MySQL Connector/J, and MariaDB drivers are downloaded once on demand via Flectone's Libby fork into `plugins/FlectoneGrowth/libs/`, verified against pinned **SHA-256** checksums, and loaded inside isolated classloaders — keeping the universal plugin JAR around **~3 MB**. Air-gapped servers can place the driver JAR manually at the path logged on startup or use `YAML`.
+- **Safe JDBC parameters & prefixes.** `storage.database.table-prefix` isolates multiple instances sharing one physical DB (and automatically renames legacy `playergrowth_*` tables on the default prefix). `storage.database.params` enforces a strict allowlist of safe TLS, encoding, timezone, timeout, and batching flags.
+- **Zero-hassle migration commands:**
+  - `/fg migrate playtime` — idempotently imports every online & offline player's vanilla playtime statistic off-thread (never doubles on re-run).
+  - `/fg migrate storage <from> <to>` — migrates all usernames, scales, genders, growth times, and playtime buckets cleanly between `YAML`, `H2`, `MYSQL`, and `MARIADB`.
+
+## 🌍 Per-Player Language & Theme Colors
+
+Every player receives messages, height units, gender display names, and remaining growth times in **their own Minecraft client language** (e.g. `ru_RU` → `ru`, falling back to `config.yml`'s `locale` and `en`).
+
+All messages support standard **MiniMessage** tags alongside custom theme tags:
+
+| Tag | Source |
+|---|---|
+| `<primary>`, `<secondary>` | Configured in `config.yml` (`colors.primary` / `colors.secondary`) |
+| `<fcolor:N>` | Pulled live from FlectonePulse's `format.fcolor.default_colors` palette |
+| `<gradient>`, `<hover>`, `<click>`, `<#rrggbb>` | Full Adventure MiniMessage support (works on both Paper 1.20.5–1.21.4 and 1.21.5+ / 26.2) |
+
+## 🎮 Commands & Permissions
 
 | Command | Description | Permission (default) |
 |---|---|---|
-| `/height <type>` | Set your own custom height (online). | `flectonegrowth.height` (everyone) |
-| `/height remove` | Remove your custom height and resume natural growth (online). | `flectonegrowth.height` (everyone) |
-| `/height set <player> <type>` | Set another player's custom height (online). | `flectonegrowth.height.others` (op) |
-| `/height remove <player>` | Remove another player's custom height (online). | `flectonegrowth.height.others` (op) |
-| `/gender <type>` | Set your own gender (online). | `flectonegrowth.gender` (everyone) |
-| `/gender set <player> <type>` | Set another player's gender (online). | `flectonegrowth.gender.others` (op) |
-| `/growth summary [player]` | View height, gender, and growth progress (supports offline players). | `flectonegrowth.info` (everyone) / `.others` (op) |
-| `/growth height [player]` | View height and growth progress only (supports offline players). | `flectonegrowth.info` (everyone) / `.others` (op) |
-| `/growth gender [player]` | View gender only (supports offline players). | `flectonegrowth.info` (everyone) / `.others` (op) |
-| `/flectonegrowth reload` (alias `/fg reload`) | Reload `config.yml`, `gender.yml`, `integrations.yml`, and localizations without a restart. | `flectonegrowth.admin.reload` (op) |
-| `/flectonegrowth migrate playtime` (alias `/fg migrate playtime`) | Import every known player's vanilla playtime statistic into FlectoneGrowth's own tracking (batch, off-thread, idempotent). | `flectonegrowth.admin.migrate` (op) |
-| `/flectonegrowth migrate storage <from> <to>` (alias `/fg migrate storage <from> <to>`) | Migrate all player records (usernames, scales, genders, growth times, playtime buckets) between `YAML`, `H2`, `MYSQL`, and `MARIADB` backends off-thread. | `flectonegrowth.admin.migrate` (op) |
+| `/height <value>` | Set your own custom height | `flectonegrowth.height` (`true`) |
+| `/height remove` | Remove your custom height and resume natural growth | `flectonegrowth.height` (`true`) |
+| `/height set <player> <value>` | Set another player's custom height | `flectonegrowth.height.others` (`op`) |
+| `/height remove <player>` | Remove another player's custom height | `flectonegrowth.height.others` (`op`) |
+| `/gender <type>` | Set your own gender | `flectonegrowth.gender` (`true`) |
+| `/gender set <player> <type>` | Set another player's gender | `flectonegrowth.gender.others` (`op`) |
+| `/growth summary [player]` | View height, gender, and growth progress (works offline) | `flectonegrowth.info` (`true`) / `.others` (`op`) |
+| `/growth height [player]` | View height and growth progress (works offline) | `flectonegrowth.info` (`true`) / `.others` (`op`) |
+| `/growth gender [player]` | View gender (works offline) | `flectonegrowth.info` (`true`) / `.others` (`op`) |
+| `/fg reload` *(or `/flectonegrowth reload`)* | Live async reload of configs, localizations, and PAPI | `flectonegrowth.admin.reload` (`op`) |
+| `/fg migrate playtime` | Idempotent async import of vanilla playtime statistics | `flectonegrowth.admin.migrate` (`op`) |
+| `/fg migrate storage <from> <to>` | Async migration of all data between `YAML`/`H2`/`MYSQL`/`MARIADB` | `flectonegrowth.admin.migrate` (`op`) |
 
-`flectonegrowth.update-notify` (default: op) is not a command permission —
-it controls who gets notified in-game about a pending plugin update.
+> `flectonegrowth.update-notify` (`op`) controls who receives in-game notifications when a newer stable GitHub release is available.
 
-## Placeholders (PlaceholderAPI)
+## 🧩 Placeholders (PlaceholderAPI)
+
+All 14 placeholders are **async-safe** (backed by volatile snapshots & cached offline lookups) and work for both online and offline players:
 
 | Placeholder | Output |
 |---|---|
@@ -183,33 +170,49 @@ it controls who gets notified in-game about a pending plugin update.
 | `%flectonegrowth_growth_active%` | `true` / `false` whether natural growth is still progressing |
 | `%flectonegrowth_has_custom_scale%` | `true` / `false` whether a manual custom height is set |
 
-## Configuration
+## 🤝 Integration with Plugins & Developer API
 
-The Bukkit module generates and manages:
+| Integration | What it adds |
+|---|---|
+| 💬 **[FlectonePulse](https://github.com/Flectone/FlectonePulse)** | Reuses configured `server-id`, routes chat through FlectonePulse's pipeline, and inherits its `<fcolor:N>` color palette (each toggleable in `integrations.yml`) |
+| 🧩 **[PlaceholderAPI](https://github.com/PlaceholderAPI/PlaceholderAPI)** | 14 async-safe `%flectonegrowth_*%` placeholders with offline player support |
+| 🗣️ **Geyser / Floodgate** | `VARCHAR(32)` usernames so prefixed Bedrock gamertags never truncate |
+| ⚙️ **Java API & Events** | Thread-safe `FlectoneGrowthAPI` via Bukkit `ServicesManager` + `PlayerScaleChangeEvent`, `PlayerGenderChangeEvent`, `PlayerMaxGrowthReachedEvent` |
 
-- **`config.yml`** — server id, growth speed/curve, scale bounds, theme
-  colors, storage backend (including table prefix/connection params),
-  cross-server network settings, update checker.
-- **`gender.yml`** — gender types, aliases, per-type max height.
-- **`integrations.yml`** — per-integration on/off toggles (PlaceholderAPI,
-  FlectonePulse and its submodules).
-- **`localizations/messages_<locale>.yml`** — every player-facing message,
-  one file per locale.
-
-All four are commented in place and regenerate automatically if deleted;
-existing installs are migrated forward automatically on version upgrades
-(with timestamped backups in `backups/` first) without losing customizations
-or comments. The Velocity relay has no configuration files.
-
-## Building from source
-
-```bash
-./gradlew build
+```java
+RegisteredServiceProvider<FlectoneGrowthAPI> provider =
+        Bukkit.getServicesManager().getRegistration(FlectoneGrowthAPI.class);
+if (provider != null) {
+    FlectoneGrowthAPI api = provider.getProvider();
+    api.getHeight(player).ifPresent(meters -> ...);
+    api.getGenderDisplayName(player, player.getLocale()).ifPresent(name -> ...);
+}
 ```
 
-Builds and tests all three modules (`core`, `minecraft/bukkit`,
-`minecraft/velocity`). The Bukkit build produces the universal merged JAR at
-`minecraft/bukkit/build/libs/FlectoneGrowth-Bukkit-<version>.jar` (works on
-both Bukkit-family servers and Velocity proxies), and `minecraft/velocity`
-also outputs a standalone lightweight relay JAR at
-`minecraft/velocity/build/libs/FlectoneGrowth-Velocity-<version>.jar`.
+## 🛠️ Building from Source
+
+```bash
+# Build all modules and run unit tests
+./gradlew build
+
+# Run Testcontainers integration tests against real MySQL 8.4 & MariaDB 11.4 (requires Docker)
+./gradlew :core:integrationTest
+```
+
+Output artifacts:
+- `minecraft/bukkit/build/libs/FlectoneGrowth-Bukkit-<version>.jar` — universal JAR (Bukkit/Spigot/Paper/Purpur/Folia + Velocity)
+- `minecraft/velocity/build/libs/FlectoneGrowth-Velocity-<version>.jar` — standalone lightweight Velocity relay JAR
+
+## 🙏 Acknowledgments
+
+FlectoneGrowth is built on these great projects:
+
+- 💬 **[FlectonePulse](https://github.com/Flectone/FlectonePulse)** & 📦 **[Flectone Libby](https://github.com/Flectone/libby)** – ecosystem integration and runtime SHA-256-verified dependency loading
+- 🎨 **[Adventure & MiniMessage](https://github.com/KyoriPowered/adventure)** – modern text component formatting
+- ⌨️ **[Cloud](https://github.com/Incendo/cloud)** – commands, parsers, and dynamic tab completion
+- 📚 **[HikariCP](https://github.com/brettwooldridge/HikariCP)** with **H2 / MySQL / MariaDB** – fast, reliable database access
+- 📄 **[SnakeYAML](https://bitbucket.org/snakeyaml/snakeyaml)** – comment-preserving YAML configuration & migrations
+- 🧩 **[PlaceholderAPI](https://github.com/PlaceholderAPI/PlaceholderAPI)** – placeholder ecosystem integration
+- 🐳 **[Testcontainers](https://testcontainers.com/)** – real MySQL & MariaDB integration verification
+
+And thanks to everyone using and supporting FlectoneGrowth! Every star on GitHub helps the project grow ⭐
