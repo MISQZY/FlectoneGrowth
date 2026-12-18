@@ -1,9 +1,9 @@
 package org.misqzy.flectonegrowth.common.storage.migration;
 
+import org.misqzy.flectonegrowth.common.storage.JdbcMetadataUtils;
+
 import java.sql.Connection;
-import java.sql.DatabaseMetaData;
 import java.sql.PreparedStatement;
-import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.util.ArrayList;
 import java.util.List;
@@ -14,13 +14,12 @@ import java.util.regex.Pattern;
 /**
  * Executes already dialect-resolved SQL statements - no dialect knowledge of its own.
  *
- * <p>Runs the whole batch under one transaction so that on H2 (which supports
- * transactional DDL) a step with several statements can't be left half-applied.
- * On MySQL/MariaDB, DDL causes an implicit commit so a partial crash cannot roll
- * back earlier DDL statements; therefore this runner checks {@link DatabaseMetaData}
- * before executing non-idempotent DDL operations ({@code ADD COLUMN}, {@code DROP COLUMN},
- * {@code ADD CONSTRAINT ... FOREIGN KEY}, {@code DROP PRIMARY KEY}, and legacy {@code uuid}
- * backfill queries) so re-running an interrupted step converges cleanly instead of wedging.</p>
+ * <p>On H2, MySQL, and MariaDB alike, DDL statements trigger an implicit commit so a
+ * partial failure cannot roll back earlier DDL statements; therefore this runner inspects
+ * {@link java.sql.DatabaseMetaData} before executing non-idempotent DDL/backfill operations
+ * ({@code ADD COLUMN}, {@code DROP COLUMN}, {@code ADD CONSTRAINT ... FOREIGN KEY},
+ * {@code DROP PRIMARY KEY} / {@code ADD PRIMARY KEY}, and legacy {@code uuid} backfill queries)
+ * so re-running an interrupted step converges cleanly instead of wedging.</p>
  */
 public final class SchemaMigrationRunner {
 
@@ -38,8 +37,12 @@ public final class SchemaMigrationRunner {
             "^UPDATE\\s+(\\w+)\\s+SET\\s+player_id\\s*=.*\\.uuid\\b", Pattern.CASE_INSENSITIVE);
     private static final Pattern SWAP_PRIMARY_KEY = Pattern.compile(
             "^ALTER\\s+TABLE\\s+(\\w+)\\s+DROP\\s+PRIMARY\\s+KEY\\s*,\\s*ADD\\s+PRIMARY\\s+KEY\\s*\\(([^)]+)\\)", Pattern.CASE_INSENSITIVE);
+    private static final Pattern DROP_PRIMARY_KEY = Pattern.compile(
+            "^ALTER\\s+TABLE\\s+(\\w+)\\s+DROP\\s+PRIMARY\\s+KEY\\s*$", Pattern.CASE_INSENSITIVE);
+    private static final Pattern ADD_PRIMARY_KEY = Pattern.compile(
+            "^ALTER\\s+TABLE\\s+(\\w+)\\s+ADD\\s+PRIMARY\\s+KEY\\s*\\(([^)]+)\\)\\s*$", Pattern.CASE_INSENSITIVE);
     private static final Pattern BACKFILL_PLAYER_FROM_UUIDS = Pattern.compile(
-            "^INSERT\\s+INTO\\s+\\w+\\s*\\(uuid\\)\\s+SELECT\\s+DISTINCT\\s+uuid\\s+FROM\\s*\\((.+)\\)", Pattern.CASE_INSENSITIVE);
+            "^INSERT\\s+INTO\\s+\\w+\\s*\\(uuid\\)\\s+SELECT\\s+DISTINCT\\s+uuid\\s+FROM\\s*\\(([^)]+)\\)", Pattern.CASE_INSENSITIVE);
     private static final Pattern SELECT_UUID_FROM = Pattern.compile(
             "SELECT\\s+uuid\\s+FROM\\s+(\\w+)", Pattern.CASE_INSENSITIVE);
 
@@ -50,8 +53,10 @@ public final class SchemaMigrationRunner {
         connection.setAutoCommit(false);
         SQLException failure = null;
         try {
-            for (String sql : statements) {
-                String effectiveSql = prepareIdempotentSql(connection, sql);
+            for (int i = 0; i < statements.size(); i++) {
+                String sql = statements.get(i);
+                String nextSql = (i + 1 < statements.size()) ? statements.get(i + 1) : null;
+                String effectiveSql = prepareIdempotentSql(connection, sql, nextSql);
                 if (effectiveSql == null) continue;
                 try (PreparedStatement statement = connection.prepareStatement(effectiveSql)) {
                     statement.executeUpdate();
@@ -90,30 +95,30 @@ public final class SchemaMigrationRunner {
      * a rewritten SQL string when a multi-table backfill should only include tables
      * that still have a {@code uuid} column, or the original {@code sql} as-is.
      */
-    private static String prepareIdempotentSql(Connection conn, String sql) throws SQLException {
+    private static String prepareIdempotentSql(Connection conn, String sql, String nextSql) throws SQLException {
         String trimmed = sql.trim();
 
         Matcher addCol = ADD_COLUMN.matcher(trimmed);
         if (addCol.find()) {
-            if (columnExists(conn, addCol.group(1), addCol.group(2))) return null;
+            if (JdbcMetadataUtils.columnExists(conn, addCol.group(1), addCol.group(2))) return null;
             return sql;
         }
 
         Matcher dropCol = DROP_COLUMN.matcher(trimmed);
         if (dropCol.find()) {
-            if (!columnExists(conn, dropCol.group(1), dropCol.group(2))) return null;
+            if (!JdbcMetadataUtils.columnExists(conn, dropCol.group(1), dropCol.group(2))) return null;
             return sql;
         }
 
         Matcher addFk = ADD_FK.matcher(trimmed);
         if (addFk.find()) {
-            if (foreignKeyExists(conn, addFk.group(1), addFk.group(2))) return null;
+            if (JdbcMetadataUtils.foreignKeyExists(conn, addFk.group(1), addFk.group(2))) return null;
             return sql;
         }
 
         Matcher updatePlayerId = UPDATE_PLAYER_ID_FROM_UUID.matcher(trimmed);
         if (updatePlayerId.find()) {
-            if (!columnExists(conn, updatePlayerId.group(1), "uuid")) return null;
+            if (!JdbcMetadataUtils.columnExists(conn, updatePlayerId.group(1), "uuid")) return null;
             return sql;
         }
 
@@ -124,13 +129,39 @@ public final class SchemaMigrationRunner {
             return sql;
         }
 
+        Matcher dropPk = DROP_PRIMARY_KEY.matcher(trimmed);
+        if (dropPk.find()) {
+            String table = dropPk.group(1);
+            List<String> currentPk = JdbcMetadataUtils.primaryKeyColumns(conn, table);
+            if (currentPk.isEmpty()) return null;
+            // If paired with an immediately following ADD PRIMARY KEY on the same table and the PK
+            // already matches the desired columns, skip the drop so retries stay idempotent.
+            if (nextSql != null) {
+                Matcher nextAddPk = ADD_PRIMARY_KEY.matcher(nextSql.trim());
+                if (nextAddPk.find() && nextAddPk.group(1).equalsIgnoreCase(table)) {
+                    List<String> targetCols = parseColumnList(nextAddPk.group(2));
+                    if (currentPk.size() == targetCols.size() && currentPk.containsAll(targetCols)) {
+                        return null;
+                    }
+                }
+            }
+            return sql;
+        }
+
+        Matcher addPk = ADD_PRIMARY_KEY.matcher(trimmed);
+        if (addPk.find()) {
+            List<String> targetCols = parseColumnList(addPk.group(2));
+            if (primaryKeyMatches(conn, addPk.group(1), targetCols)) return null;
+            return sql;
+        }
+
         Matcher backfill = BACKFILL_PLAYER_FROM_UUIDS.matcher(trimmed);
         if (backfill.find()) {
             Matcher tablesMatcher = SELECT_UUID_FROM.matcher(backfill.group(1));
             List<String> remaining = new ArrayList<>();
             while (tablesMatcher.find()) {
                 String tbl = tablesMatcher.group(1);
-                if (columnExists(conn, tbl, "uuid")) {
+                if (JdbcMetadataUtils.columnExists(conn, tbl, "uuid")) {
                     remaining.add("SELECT uuid FROM " + tbl);
                 }
             }
@@ -150,39 +181,8 @@ public final class SchemaMigrationRunner {
         return sql;
     }
 
-    private static boolean columnExists(Connection conn, String table, String column) throws SQLException {
-        DatabaseMetaData meta = conn.getMetaData();
-        String catalog = conn.getCatalog();
-        String schema = conn.getSchema();
-        String tbl = normalizeIdentifier(meta, table);
-        String col = normalizeIdentifier(meta, column);
-        try (ResultSet rs = meta.getColumns(catalog, schema, tbl, col)) {
-            return rs.next();
-        }
-    }
-
-    private static boolean foreignKeyExists(Connection conn, String table, String fkName) throws SQLException {
-        DatabaseMetaData meta = conn.getMetaData();
-        String tbl = normalizeIdentifier(meta, table);
-        try (ResultSet rs = meta.getImportedKeys(conn.getCatalog(), conn.getSchema(), tbl)) {
-            while (rs.next()) {
-                String name = rs.getString("FK_NAME");
-                if (name != null && name.equalsIgnoreCase(fkName)) return true;
-            }
-            return false;
-        }
-    }
-
     private static boolean primaryKeyMatches(Connection conn, String table, List<String> expectedCols) throws SQLException {
-        DatabaseMetaData meta = conn.getMetaData();
-        String tbl = normalizeIdentifier(meta, table);
-        List<String> actual = new ArrayList<>();
-        try (ResultSet rs = meta.getPrimaryKeys(conn.getCatalog(), conn.getSchema(), tbl)) {
-            while (rs.next()) {
-                String col = rs.getString("COLUMN_NAME");
-                if (col != null) actual.add(col.toLowerCase(Locale.ROOT));
-            }
-        }
+        List<String> actual = JdbcMetadataUtils.primaryKeyColumns(conn, table);
         return actual.size() == expectedCols.size() && actual.containsAll(expectedCols);
     }
 
@@ -193,12 +193,6 @@ public final class SchemaMigrationRunner {
             if (!trimmed.isEmpty()) cols.add(trimmed);
         }
         return cols;
-    }
-
-    private static String normalizeIdentifier(DatabaseMetaData meta, String identifier) throws SQLException {
-        if (meta.storesUpperCaseIdentifiers()) return identifier.toUpperCase(Locale.ROOT);
-        if (meta.storesLowerCaseIdentifiers()) return identifier.toLowerCase(Locale.ROOT);
-        return identifier;
     }
 
     private static boolean isIgnorableAlreadyApplied(String sql, SQLException e) {

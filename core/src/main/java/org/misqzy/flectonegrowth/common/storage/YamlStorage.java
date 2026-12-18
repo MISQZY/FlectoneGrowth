@@ -12,15 +12,9 @@ import org.yaml.snakeyaml.representer.Representer;
 
 import java.io.File;
 import java.io.FileInputStream;
-import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.InputStreamReader;
-import java.io.OutputStreamWriter;
 import java.nio.charset.StandardCharsets;
-import java.nio.file.AtomicMoveNotSupportedException;
-import java.nio.file.Files;
-import java.nio.file.Path;
-import java.nio.file.StandardCopyOption;
 import java.util.HashMap;
 import java.util.Locale;
 import java.util.Map;
@@ -123,7 +117,7 @@ public final class YamlStorage implements Storage {
     public boolean testConnection() {
         lock.readLock().lock();
         try {
-            return file.exists() && file.canWrite();
+            return file.isFile() && file.canWrite();
         } finally {
             lock.readLock().unlock();
         }
@@ -153,33 +147,10 @@ public final class YamlStorage implements Storage {
 
     /**
      * Writes to a sibling temp file, fsyncs to disk, and moves over {@link #file}
-     * (preferring {@code ATOMIC_MOVE} and falling back to {@code REPLACE_EXISTING}
-     * when the filesystem doesn't support atomic move).
+     * via {@link AtomicFiles#writeUtf8}.
      */
     private void persist() throws IOException {
-        Path parent = file.getParentFile().toPath();
-        Path tmp = Files.createTempFile(parent, file.getName() + ".", ".tmp");
-        try {
-            try (FileOutputStream fos = new FileOutputStream(tmp.toFile());
-                 OutputStreamWriter writer = new OutputStreamWriter(fos, StandardCharsets.UTF_8)) {
-                yaml.dump(root, writer);
-                writer.flush();
-                fos.getChannel().force(true);
-            }
-            try {
-                Files.move(tmp, file.toPath(), StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
-            } catch (AtomicMoveNotSupportedException e) {
-                Files.move(tmp, file.toPath(), StandardCopyOption.REPLACE_EXISTING);
-            }
-        } catch (IOException | RuntimeException e) {
-            try {
-                Files.deleteIfExists(tmp);
-            } catch (IOException cleanupEx) {
-                e.addSuppressed(cleanupEx);
-            }
-            if (e instanceof IOException io) throw io;
-            throw new IOException("YAML serialization failed: " + e.getMessage(), e);
-        }
+        AtomicFiles.writeUtf8(file.toPath(), writer -> yaml.dump(root, writer));
     }
 
     private static void restoreEntry(Map<String, Object> section, String key, Object previous) {
@@ -304,14 +275,15 @@ public final class YamlStorage implements Storage {
 
     @Override
     public boolean setGenderKey(UUID uuid, String genderKey) {
-        if (genderKey == null || genderKey.isBlank()) return false;
+        String safeGender = BaseSqlStorage.sanitizeGenderKey(genderKey);
+        if (safeGender == null) return false;
         lock.writeLock().lock();
         try {
             Map<String, Object> genders = sectionForWrite("genders");
             String key = uuid.toString();
             Object previous = genders.get(key);
             Map<String, Object> entry = newEntry();
-            entry.put("value", genderKey.toLowerCase(Locale.ROOT));
+            entry.put("value", safeGender);
             entry.put("valid", true);
             genders.put(key, entry);
             try {
@@ -492,7 +464,7 @@ public final class YamlStorage implements Storage {
     @Override
     public int addPlayTimeBatch(Map<UUID, Long> secondsByUuid, Map<UUID, String> namesByUuid,
                                 String server, long nowEpochSeconds) {
-        if (secondsByUuid.isEmpty()) return 0;
+        if (secondsByUuid == null || secondsByUuid.isEmpty()) return 0;
         lock.writeLock().lock();
         try {
             Map<String, Object> playtimes = sectionForWrite("playtimes");
@@ -502,23 +474,25 @@ public final class YamlStorage implements Storage {
 
             int persisted = 0;
             for (Map.Entry<UUID, Long> item : secondsByUuid.entrySet()) {
-                long sec = item.getValue();
-                if (sec <= 0) continue;
+                Long rawSec = item.getValue();
+                if (rawSec == null || rawSec <= 0L) continue;
                 UUID uuid = item.getKey();
+                if (uuid == null) continue;
                 String key = playtimeKey(uuid, server);
                 Map<?, ?> existing = entry(playtimes, key);
 
                 Map<String, Object> entry = newEntry();
                 entry.put("first", existing != null ? longOf(existing, "first") : nowEpochSeconds);
                 entry.put("last", existing != null ? Math.max(longOf(existing, "last"), nowEpochSeconds) : nowEpochSeconds);
-                entry.put("total", (existing != null ? longOf(existing, "total") : 0L) + sec);
+                entry.put("total", (existing != null ? longOf(existing, "total") : 0L) + rawSec);
                 entry.put("sessions", existing != null ? (int) longOf(existing, "sessions") : 0);
                 playtimes.put(key, entry);
 
-                String name = namesByUuid != null ? namesByUuid.get(uuid) : null;
-                if (name != null && !name.isBlank()) {
+                String name = BaseSqlStorage.sanitizeUsername(namesByUuid != null ? namesByUuid.get(uuid) : null);
+                if (name != null) {
                     Map<?, ?> playerEntry = entry(players, uuid);
                     if (playerEntry == null || playerEntry.get("username") == null) {
+                        clearStaleUsernameOwner(players, uuid, name);
                         Map<String, Object> updated = newEntry();
                         updated.put("username", name);
                         players.put(uuid.toString(), updated);
@@ -545,18 +519,33 @@ public final class YamlStorage implements Storage {
         }
     }
 
+    private void clearStaleUsernameOwner(Map<String, Object> players, UUID newOwner, String username) {
+        String newOwnerKey = newOwner.toString();
+        for (Map.Entry<String, Object> e : players.entrySet()) {
+            if (newOwnerKey.equals(e.getKey())) continue;
+            if (e.getValue() instanceof Map<?, ?> other && other.get("username") != null
+                    && username.equalsIgnoreCase(String.valueOf(other.get("username")))) {
+                Map<String, Object> copy = new HashMap<>();
+                other.forEach((ok, ov) -> copy.put(String.valueOf(ok), ov));
+                copy.put("username", null);
+                players.put(e.getKey(), copy);
+            }
+        }
+    }
+
     // -----------------------------------------------------------------------
     // Player identity
     // -----------------------------------------------------------------------
 
     @Override
     public boolean upsertUsername(UUID uuid, String username) {
-        if (username == null || username.isBlank()) return false;
+        String safeName = BaseSqlStorage.sanitizeUsername(username);
+        if (safeName == null) return false;
         lock.writeLock().lock();
         try {
             Map<String, Object> players = sectionForWrite("players");
             String key = uuid.toString();
-            String lower = username.toLowerCase(Locale.ROOT);
+            String lower = safeName.toLowerCase(Locale.ROOT);
 
             UUID previousOwner = usernameIndex.get(lower);
             String previousOwnerKey = previousOwner != null && !previousOwner.equals(uuid) ? previousOwner.toString() : null;
@@ -571,7 +560,7 @@ public final class YamlStorage implements Storage {
             }
 
             Map<String, Object> entry = newEntry();
-            entry.put("username", username);
+            entry.put("username", safeName);
             players.put(key, entry);
             try {
                 persist();
@@ -619,7 +608,8 @@ public final class YamlStorage implements Storage {
     }
 
     private String playtimeKey(UUID uuid, String server) {
-        return server.isEmpty() ? uuid.toString() : uuid + ":" + server;
+        String safeServer = BaseSqlStorage.sanitizeServer(server);
+        return safeServer.isEmpty() ? uuid.toString() : uuid + ":" + safeServer;
     }
 
     private long longOf(Map<?, ?> entry, String key) {
