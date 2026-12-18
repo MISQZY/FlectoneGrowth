@@ -105,6 +105,24 @@ public final class Messages {
         return locale != null && locales.containsKey(locale.trim().toLowerCase(Locale.ROOT));
     }
 
+    /**
+     * Resolves a raw client locale (e.g. {@code "zh_CN"}, {@code "ru_ru"}, {@code "pt-BR"}) to the
+     * most specific loaded translation key: exact full match first, then language prefix before
+     * {@code '_'} or {@code '-'}, or {@code null} when none is loaded (caller falls back to default).
+     */
+    public String resolveLocale(String rawLocale) {
+        if (rawLocale == null || rawLocale.isBlank()) return null;
+        String lower = rawLocale.trim().toLowerCase(Locale.ROOT);
+        if (locales.containsKey(lower)) return lower;
+        int sep = lower.indexOf('_');
+        if (sep < 0) sep = lower.indexOf('-');
+        if (sep > 0) {
+            String lang = lower.substring(0, sep);
+            if (locales.containsKey(lang)) return lang;
+        }
+        return null;
+    }
+
     private ConfigView data(String locale) {
         if (locale != null) {
             ConfigView view = locales.get(locale.trim().toLowerCase(Locale.ROOT));
@@ -153,7 +171,13 @@ public final class Messages {
             String value = enView.getString(key, null);
             if (value != null) return value;
         }
-        return data(locale).getString(key, null);
+        if (!locales.isEmpty()) {
+            ConfigView first = locales.values().iterator().next();
+            if (first != defView && first != enView) {
+                return first.getString(key, null);
+            }
+        }
+        return null;
     }
 
     public Component get(String key, Map<String, Object> placeholders) {
@@ -230,18 +254,19 @@ public final class Messages {
     /** key (lowercase) -> raw value to inline. Always TemplateText; with {@code all}, every other value too (legacy-neutralised). */
     private static Map<String, String> templateValues(Map<String, Object> placeholders, boolean all) {
         if (placeholders == null || placeholders.isEmpty()) return Map.of();
-        Map<String, String> out = new HashMap<>();
+        Map<String, String> out = null;
         for (Map.Entry<String, Object> e : placeholders.entrySet()) {
             Object v = e.getValue();
             if (e.getKey() == null) continue;
-            String key = e.getKey().toLowerCase(Locale.ROOT);
             if (v instanceof TemplateText t) {
-                out.put(key, neutralizeLegacy(t.value() == null ? "" : t.value()));
+                if (out == null) out = new HashMap<>();
+                out.put(e.getKey().toLowerCase(Locale.ROOT), neutralizeLegacy(t.value() == null ? "" : t.value()));
             } else if (all) {
-                out.put(key, neutralizeLegacy(String.valueOf(v)));
+                if (out == null) out = new HashMap<>();
+                out.put(e.getKey().toLowerCase(Locale.ROOT), neutralizeLegacy(String.valueOf(v)));
             }
         }
-        return out;
+        return out != null ? out : Map.of();
     }
 
     /**
@@ -326,7 +351,9 @@ public final class Messages {
      * plugin reload, so the cache never outlives the config/localisation it was derived from.
      */
     private String processCached(String locale, String key, boolean dispatch) {
-        CacheKey cacheKey = new CacheKey(hasLocale(locale) ? locale : null, key, dispatch);
+        String normalizedLocale = locale != null ? locale.trim().toLowerCase(Locale.ROOT) : null;
+        String cacheLocale = (normalizedLocale != null && locales.containsKey(normalizedLocale)) ? normalizedLocale : null;
+        CacheKey cacheKey = new CacheKey(cacheLocale, key, dispatch);
         String cached = expanded.get(cacheKey);
         if (cached != null) return cached;
 
@@ -405,7 +432,7 @@ public final class Messages {
             if (ch == '\\') { j++; continue; }
             if (quote != 0) {
                 if (ch == quote) quote = 0;
-            } else if (ch == '\'' || ch == '"') {
+            } else if ((ch == '\'' || ch == '"') && s.charAt(j - 1) == ':') {
                 quote = ch;
             } else if (ch == '>') {
                 return j;
@@ -450,7 +477,8 @@ public final class Messages {
                 if (ctx.dispatch) return closing ? "" : null;
                 if (!closing) {
                     int idx = parseIndex(arg);
-                    String opening = idx < 0 ? "" : paletteMarkup(ctx, idx);
+                    if (idx < 0) return "";
+                    String opening = paletteMarkup(ctx, idx);
                     ctx.stack.add(new Open("fcolor", idx, closeFor(opening), ""));
                     return opening;
                 }
@@ -535,7 +563,10 @@ public final class Messages {
             int end = markup.charAt(i) == '<' ? findTagEnd(markup, i) : -1;
             if (end < 0) { i++; continue; }
             String tag = markup.substring(i, end + 1);
-            if (tag.regionMatches(true, 1, "fcolor", 0, 6)) sb.append(tag);
+            String inner = tag.substring(1, tag.length() - 1);
+            int colon = inner.indexOf(':');
+            String name = (colon < 0 ? inner : inner.substring(0, colon)).trim().toLowerCase(Locale.ROOT);
+            if (name.equals("fcolor")) sb.append(tag);
             i = end + 1;
         }
         return sb.toString();
@@ -563,7 +594,7 @@ public final class Messages {
             "reset", "br", "newline", "lang", "lang_or", "tr", "translate", "tr_or", "translate_or",
             "key", "keybind", "sel", "selector", "score", "nbt", "data", "head", "sprite");
 
-    private static final Pattern PARAM_TAG = Pattern.compile("(?i)(gradient|rainbow|transition|color|colour|c|shadow):[^<>\\s]*");
+    private static final Pattern PARAM_TAG = Pattern.compile("(?i)(gradient|rainbow|transition|color|colour|c|shadow):[^<>§\\s]*");
 
     /**
      * Normalised opening markup for a configured color; anything unrecognised -> {@code ""} (never throws,

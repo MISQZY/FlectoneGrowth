@@ -73,7 +73,10 @@ public final class YamlConfigView implements ConfigView {
     @Override
     public double getDouble(String path, double def) {
         Object v = resolve(path);
-        if (v instanceof Number n) return n.doubleValue();
+        if (v instanceof Number n) {
+            double val = n.doubleValue();
+            return Double.isFinite(val) ? val : def;
+        }
         if (v instanceof String s) {
             try {
                 double parsed = Double.parseDouble(s.trim());

@@ -2,6 +2,7 @@ package org.misqzy.flectonegrowth.common.config;
 
 import lombok.Getter;
 import lombok.experimental.Accessors;
+import org.misqzy.flectonegrowth.common.domain.GenderRegistry;
 import org.misqzy.flectonegrowth.common.storage.StorageType;
 
 import java.util.Locale;
@@ -68,16 +69,24 @@ public final class CoreConfig {
     /** Creates a config snapshot optionally pinning {@code network.sync-enabled} to a boot-time value across reloads. */
     public CoreConfig(ConfigView cfg, Boolean pinnedNetworkSyncEnabled) {
         this.version = cfg.getString("version", "0.0.0").trim();
-        this.minScale = sanitizePositive(cfg.getDouble("scale.min", 0.3), 0.3);
-        this.maxScale = sanitizePositive(cfg.getDouble("scale.max", 1.0), 1.0);
+        double parsedMin = clampScale(cfg.getDouble("scale.min", 0.3), 0.3);
+        double parsedMax = clampScale(cfg.getDouble("scale.max", 1.0), 1.0);
+        if (parsedMin > parsedMax) {
+            CONFIG_LOGGER.warning("scale.min (" + parsedMin + ") exceeds scale.max (" + parsedMax + ") in config.yml; swapping values.");
+            this.minScale = parsedMax;
+            this.maxScale = parsedMin;
+        } else {
+            this.minScale = parsedMin;
+            this.maxScale = parsedMax;
+        }
         String rawLocale = cfg.getString("locale", "en").trim().toLowerCase(Locale.ROOT);
         this.locale = rawLocale.isEmpty() ? "en" : rawLocale;
         this.primaryColor = cfg.getString("colors.primary", "gold");
         this.secondaryColor = cfg.getString("colors.secondary", "yellow");
 
-        this.growTimeSeconds = Math.max(0L, cfg.getInt("growth.time-minutes", 2880)) * 60L;
-        this.growTimeMinSeconds = Math.max(0L, cfg.getInt("growth.time-min-minutes", 0)) * 60L;
-        this.growTimeMaxSeconds = Math.max(0L, cfg.getInt("growth.time-max-minutes", 0)) * 60L;
+        this.growTimeSeconds = minutesToSeconds(cfg.getLong("growth.time-minutes", 2880L));
+        this.growTimeMinSeconds = minutesToSeconds(cfg.getLong("growth.time-min-minutes", 0L));
+        this.growTimeMaxSeconds = minutesToSeconds(cfg.getLong("growth.time-max-minutes", 0L));
         this.autoGrowth = cfg.getBoolean("growth.auto-growth", true);
         this.growthUpdateIntervalSeconds = sanitizePositive(cfg.getDouble("growth.update-interval-seconds", 5.0), 5.0);
         this.pauseWhenBoxedIn = cfg.getBoolean("growth.pause-when-boxed-in", true);
@@ -137,6 +146,16 @@ public final class CoreConfig {
 
     private static double sanitizePositive(double value, double fallback) {
         return Double.isFinite(value) && value > 0.0 ? value : fallback;
+    }
+
+    private static double clampScale(double value, double fallback) {
+        double positive = sanitizePositive(value, fallback);
+        return Math.max(GenderRegistry.MIN_VALID_SCALE, Math.min(GenderRegistry.MAX_VALID_SCALE, positive));
+    }
+
+    private static long minutesToSeconds(long minutes) {
+        if (minutes <= 0L) return 0L;
+        return Math.min(minutes, Long.MAX_VALUE / 60L) * 60L;
     }
 
     // network.server is deliberately not parsed here: the actual identifier

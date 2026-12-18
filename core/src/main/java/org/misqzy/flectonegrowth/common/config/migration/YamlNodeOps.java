@@ -127,14 +127,32 @@ public final class YamlNodeOps {
 
     private static boolean needsQuotes(String value) {
         if (value == null || value.isEmpty()) return true;
+        if (Character.isWhitespace(value.charAt(0)) || Character.isWhitespace(value.charAt(value.length() - 1))) {
+            return true;
+        }
         String lower = value.toLowerCase(java.util.Locale.ROOT);
         if (lower.equals("true") || lower.equals("false") || lower.equals("null") || lower.equals("~")
-                || lower.equals("yes") || lower.equals("no") || lower.equals("on") || lower.equals("off")) {
+                || lower.equals("yes") || lower.equals("no") || lower.equals("on") || lower.equals("off")
+                || lower.equals("y") || lower.equals("n")
+                || lower.equals(".inf") || lower.equals("+.inf") || lower.equals("-.inf") || lower.equals(".nan")) {
             return true;
         }
         char first = value.charAt(0);
-        return Character.isDigit(first) || first == '-' || first == '+' || first == '.' || first == '!'
-                || first == '@' || first == '#' || first == ':' || first == '\'' || first == '"';
+        if (Character.isDigit(first) || first == '-' || first == '+' || first == '.' || first == '!'
+                || first == '@' || first == '#' || first == ':' || first == '\'' || first == '"'
+                || first == '[' || first == ']' || first == '{' || first == '}' || first == '*'
+                || first == '&' || first == '%' || first == '?' || first == '|' || first == '>'
+                || first == ',' || first == '`') {
+            return true;
+        }
+        if (value.endsWith(":")) return true;
+        for (int i = 0; i < value.length(); i++) {
+            char c = value.charAt(i);
+            if (c == '\r' || c == '\n' || c == '\t') return true;
+            if (c == ':' && i + 1 < value.length() && Character.isWhitespace(value.charAt(i + 1))) return true;
+            if (c == '#' && i > 0 && Character.isWhitespace(value.charAt(i - 1))) return true;
+        }
+        return false;
     }
 
     private static String scalarValue(Node node) {

@@ -54,16 +54,18 @@ public final class PluginLog {
 
     /** One-line description of the root cause: {@code SimpleName: first line of message}. */
     public static String describe(Throwable t) {
+        if (t == null) return "UnknownError";
         Throwable root = t;
         for (int i = 0; i < 16 && root.getCause() != null && root.getCause() != root; i++) root = root.getCause();
         String msg = root.getMessage();
         String head = root.getClass().getSimpleName();
+        if (head.isEmpty()) head = root.getClass().getName();
         if (msg != null && !msg.isBlank()) {
-            String line = msg.strip();
-            int nl = line.indexOf('\n');
-            if (nl >= 0) line = line.substring(0, nl).strip();
-            if (line.length() > MAX_MESSAGE) line = line.substring(0, MAX_MESSAGE) + "...";
-            head += ": " + line;
+            String line = sanitizeSingleLine(msg);
+            if (!line.isEmpty()) {
+                if (line.length() > MAX_MESSAGE) line = line.substring(0, MAX_MESSAGE) + "...";
+                head += ": " + line;
+            }
         }
         // Programming errors (not I/O or SQL failures) are useless without a location.
         if (!(root instanceof java.sql.SQLException) && !(root instanceof java.io.IOException)) {
@@ -71,6 +73,25 @@ public final class PluginLog {
             if (trace.length > 0) head += " (at " + trace[0] + ")";
         }
         return head;
+    }
+
+    private static String sanitizeSingleLine(String msg) {
+        String stripped = msg.strip();
+        int end = stripped.length();
+        for (int i = 0; i < end; i++) {
+            char c = stripped.charAt(i);
+            if (c == '\n' || c == '\r') {
+                end = i;
+                break;
+            }
+        }
+        StringBuilder sb = new StringBuilder(end);
+        for (int i = 0; i < end; i++) {
+            char c = stripped.charAt(i);
+            if (c == '\t') sb.append(' ');
+            else if (c >= 0x20 && c != 0x7F) sb.append(c);
+        }
+        return sb.toString().strip();
     }
 
     private static void log(Logger logger, Level level, String operation, Throwable t) {
@@ -90,7 +111,7 @@ public final class PluginLog {
         STATES.compute(key, (k, existing) -> {
             State s = existing != null ? existing : new State();
             if (s.hasLogged && (now - s.lastLoggedNanos) < WINDOW_NANOS) {
-                s.suppressed++;
+                if (s.suppressed < Integer.MAX_VALUE) s.suppressed++;
                 emit[0] = false;
             } else {
                 repeated[0] = s.suppressed;

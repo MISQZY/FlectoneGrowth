@@ -4,6 +4,7 @@ import org.bukkit.plugin.java.JavaPlugin;
 import org.misqzy.flectonegrowth.common.config.migration.ConfigMigrations;
 import org.misqzy.flectonegrowth.common.config.migration.VersionComparator;
 import org.misqzy.flectonegrowth.common.config.migration.YamlNodeOps;
+import org.misqzy.flectonegrowth.common.storage.AtomicFiles;
 import org.yaml.snakeyaml.DumperOptions;
 import org.yaml.snakeyaml.LoaderOptions;
 import org.yaml.snakeyaml.Yaml;
@@ -11,19 +12,17 @@ import org.yaml.snakeyaml.error.YAMLException;
 import org.yaml.snakeyaml.nodes.MappingNode;
 import org.yaml.snakeyaml.nodes.Node;
 
+import java.io.File;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.InputStreamReader;
-import java.io.OutputStreamWriter;
-import java.io.File;
 import java.nio.charset.StandardCharsets;
-import java.nio.file.AtomicMoveNotSupportedException;
 import java.nio.file.Files;
-import java.nio.file.Path;
-import java.nio.file.StandardCopyOption;
 import java.time.LocalDateTime;
 import java.time.format.DateTimeFormatter;
 import java.util.List;
+import java.util.function.Function;
+import java.util.logging.Logger;
 
 /**
  * Migrates every bundled resource file (config.yml, gender.yml,
@@ -83,15 +82,26 @@ public final class ConfigMigrator {
     /** Backup suffix timestamp, e.g. {@code 2026-07-29_14-05-32} - appended as {@code <name>.yml.backup_<timestamp>}. Second-granularity so two migrations run in the same minute (e.g. config.yml and integrations.yml back-to-back) never collide. */
     private static final DateTimeFormatter BACKUP_TIMESTAMP = DateTimeFormatter.ofPattern("yyyy-MM-dd_HH-mm-ss");
 
-    private final JavaPlugin plugin;
+    private final File dataFolder;
+    private final Logger logger;
+    private final Function<String, InputStream> resourceLoader;
     private final Yaml composer;
     private final Yaml serializer;
 
     public ConfigMigrator(JavaPlugin plugin) {
-        this.plugin = plugin;
+        this(plugin.getDataFolder(), plugin.getLogger(), plugin::getResource);
+    }
+
+    ConfigMigrator(File dataFolder, Logger logger, Function<String, InputStream> resourceLoader) {
+        this.dataFolder = dataFolder;
+        this.logger = logger;
+        this.resourceLoader = resourceLoader;
 
         LoaderOptions loaderOptions = new LoaderOptions();
         loaderOptions.setProcessComments(true);
+        loaderOptions.setAllowDuplicateKeys(false);
+        loaderOptions.setMaxAliasesForCollections(50);
+        loaderOptions.setNestingDepthLimit(32);
         this.composer = new Yaml(loaderOptions);
 
         DumperOptions dumperOptions = new DumperOptions();
@@ -102,11 +112,18 @@ public final class ConfigMigrator {
 
     public void migrateIfNeeded() {
         relocateLegacyBackups();
-        File configFile = new File(plugin.getDataFolder(), "config.yml");
+        File configFile = new File(dataFolder, MAIN_CONFIG_RESOURCE);
         if (!configFile.exists()) return;
 
-        String bundledVersion = readVersion(readBundled("config.yml"));
-        String onDiskVersion = readVersion(readDisk(configFile));
+        MappingNode bundledConfig = readBundled(MAIN_CONFIG_RESOURCE);
+        MappingNode diskConfig = readDisk(configFile);
+        if (bundledConfig == null || diskConfig == null) {
+            logger.severe("Skipping config migration because config.yml could not be parsed; fix the syntax error and reload.");
+            return;
+        }
+
+        String bundledVersion = readVersion(bundledConfig);
+        String onDiskVersion = readVersion(diskConfig);
         if (VersionComparator.compare(onDiskVersion, bundledVersion) >= 0) return;
 
         // Migrate auxiliary resources FIRST so config.yml's version stamp is only bumped
@@ -114,26 +131,25 @@ public final class ConfigMigrator {
         // leave config.yml at bundledVersion and skip retrying on the next startup.
         boolean auxiliariesMigrated = true;
         for (String resource : LOCALIZATION_RESOURCES) {
-            auxiliariesMigrated &= migrateOne(resource, onDiskVersion, bundledVersion, true, true);
+            auxiliariesMigrated &= migrateOne(resource, onDiskVersion, bundledVersion, true);
         }
-        auxiliariesMigrated &= migrateOne(GENDER_RESOURCE, onDiskVersion, bundledVersion, false, true);
-        auxiliariesMigrated &= migrateOne(INTEGRATIONS_RESOURCE, onDiskVersion, bundledVersion, true, true);
+        auxiliariesMigrated &= migrateOne(GENDER_RESOURCE, onDiskVersion, bundledVersion, false);
+        auxiliariesMigrated &= migrateOne(INTEGRATIONS_RESOURCE, onDiskVersion, bundledVersion, true);
 
         boolean allMigrated = auxiliariesMigrated
-                && migrateOne(MAIN_CONFIG_RESOURCE, onDiskVersion, bundledVersion, true, true);
+                && migrateOne(MAIN_CONFIG_RESOURCE, onDiskVersion, bundledVersion, true);
 
         if (allMigrated) {
-            plugin.getLogger().info("Configs migrated " + onDiskVersion + " -> " + bundledVersion + " (backups in " + BACKUP_FOLDER + "/).");
+            logger.info("Configs migrated " + onDiskVersion + " -> " + bundledVersion + " (backups in " + BACKUP_FOLDER + "/).");
         } else {
-            plugin.getLogger().severe("FlectoneGrowth's config migration from version " + onDiskVersion + " to "
+            logger.severe("FlectoneGrowth's config migration from version " + onDiskVersion + " to "
                     + bundledVersion + " only partially completed - see the errors above. It will be retried on next startup.");
         }
     }
 
-    /** @return {@code true} if migrated cleanly or no-op (missing file); {@code false} if backup, parse, or write failed. */
-    private boolean migrateOne(String resourceName, String fromVersion, String toVersion,
-                               boolean mergeMissingKeys, boolean stampVersion) {
-        File target = new File(plugin.getDataFolder(), resourceName);
+    /** @return {@code true} if migrated cleanly or no-op (missing/unchanged file); {@code false} if backup, parse, or write failed. */
+    private boolean migrateOne(String resourceName, String fromVersion, String toVersion, boolean mergeMissingKeys) {
+        File target = new File(dataFolder, resourceName);
         if (!target.exists()) return true;
 
         MappingNode bundled = readBundled(resourceName);
@@ -142,43 +158,37 @@ public final class ConfigMigrator {
         MappingNode disk = readDisk(target);
         if (disk == null) return false; // empty/unparseable on-disk file - do not claim migration completed
 
+        boolean changed = ConfigMigrations.apply(resourceName, disk, bundled, fromVersion, toVersion, mergeMissingKeys);
+        boolean isMainConfig = MAIN_CONFIG_RESOURCE.equals(resourceName);
+        if (!changed && !isMainConfig) {
+            return true;
+        }
+
         if (!backup(target)) {
-            plugin.getLogger().severe("Skipping migration of " + resourceName + " - backup failed, refusing to rewrite it without one.");
+            logger.severe("Skipping migration of " + resourceName + " - backup failed, refusing to rewrite it without one.");
             return false;
         }
-        ConfigMigrations.apply(resourceName, disk, bundled, fromVersion, toVersion, mergeMissingKeys);
-        if (stampVersion && MAIN_CONFIG_RESOURCE.equals(resourceName)) {
+        if (isMainConfig) {
             YamlNodeOps.putScalarString(disk, "version", toVersion);
         }
         return write(target, disk);
     }
 
-    /** Composes the bundled jar copy of {@code resourceName}, or {@code null} if it isn't actually bundled (or fails to read/parse, logged as a warning - that shouldn't happen for a resource actually packaged in this jar). */
     private MappingNode readBundled(String resourceName) {
-        try (InputStream in = plugin.getResource(resourceName)) {
+        try (InputStream in = resourceLoader.apply(resourceName)) {
             if (in == null) return null;
             return asMapping(composer.compose(new InputStreamReader(in, StandardCharsets.UTF_8)));
         } catch (IOException | YAMLException e) {
-            plugin.getLogger().warning("Failed to read bundled " + resourceName + " for migration: " + e.getMessage());
+            logger.warning("Failed to read bundled " + resourceName + " for migration: " + e.getMessage());
             return null;
         }
     }
 
-    /**
-     * Composes the on-disk copy of {@code file}, or {@code null} if it's empty/not a mapping/unreadable/
-     * unparseable (the latter two logged as a warning, so a genuine failure isn't indistinguishable from
-     * "nothing to migrate"). A {@link YAMLException} (a syntax error - bad indentation, an unclosed quote)
-     * is caught alongside {@link IOException} here for the same reason {@link #asMapping} already treats a
-     * non-mapping composed value as {@code null}: an admin's malformed hand-edit degrades to "leave it alone,
-     * this file isn't safely migratable right now" (see this method's callers), not an uncaught exception
-     * that used to crash plugin enable outright, or (via {@code /flectonegrowth reload}, whose whole body runs
-     * on an async task) silently kill that task before it ever reports back to the sender who ran it.
-     */
     private MappingNode readDisk(File file) {
         try (InputStreamReader reader = new InputStreamReader(Files.newInputStream(file.toPath()), StandardCharsets.UTF_8)) {
             return asMapping(composer.compose(reader));
         } catch (IOException | YAMLException e) {
-            plugin.getLogger().warning("Failed to read " + file.getName() + " for migration: " + e.getMessage());
+            logger.warning("Failed to read " + file.getName() + " for migration: " + e.getMessage());
             return null;
         }
     }
@@ -201,22 +211,16 @@ public final class ConfigMigrator {
             Files.copy(target.toPath(), backup.toPath());
             return true;
         } catch (IOException e) {
-            plugin.getLogger().severe("Failed to back up " + target.getName() + " before migration: " + e.getMessage());
+            logger.severe("Failed to back up " + target.getName() + " before migration: " + e.getMessage());
             return false;
         }
     }
 
     private File backupFolder() {
-        return new File(plugin.getDataFolder(), BACKUP_FOLDER);
+        return new File(dataFolder, BACKUP_FOLDER);
     }
 
-    /**
-     * One-time tidy-up of {@code *.backup_<timestamp>} files that earlier versions left next to the
-     * config files (plugin root and {@code localizations/}): moves them into {@link #BACKUP_FOLDER}.
-     * Never overwrites an existing file there and never fails startup.
-     */
     public void relocateLegacyBackups() {
-        File dataFolder = plugin.getDataFolder();
         int moved = 0;
         for (File dir : new File[]{dataFolder, new File(dataFolder, "localizations")}) {
             File[] stray = dir.listFiles((d, name) -> name.contains(".backup_"));
@@ -228,11 +232,11 @@ public final class ConfigMigrator {
                     Files.move(file.toPath(), uniqueBackupTarget(file.getName()).toPath());
                     moved++;
                 } catch (IOException e) {
-                    plugin.getLogger().warning("Could not move old backup " + file.getName() + " to " + BACKUP_FOLDER + "/: " + e.getMessage());
+                    logger.warning("Could not move old backup " + file.getName() + " to " + BACKUP_FOLDER + "/: " + e.getMessage());
                 }
             }
         }
-        if (moved > 0) plugin.getLogger().info("Moved " + moved + " old config backup(s) into " + BACKUP_FOLDER + "/.");
+        if (moved > 0) logger.info("Moved " + moved + " old config backup(s) into " + BACKUP_FOLDER + "/.");
     }
 
     private File uniqueBackupTarget(String name) {
@@ -243,40 +247,12 @@ public final class ConfigMigrator {
         return target;
     }
 
-    /**
-     * Writes to a sibling temp file and atomically renames it over {@code target}, so a crash
-     * mid-write can't leave a truncated config file behind (on top of the backup {@link #backup}
-     * already made).
-     *
-     * @return {@code true} if the write and move both succeeded - {@code migrateOne} propagates
-     * this into its own return value, so a failure here is reported the same way a failed
-     * {@link #backup} is, instead of {@code migrateIfNeeded} logging a blanket "migrated
-     * successfully" even though this file's content on disk never actually changed.
-     */
     private boolean write(File target, MappingNode content) {
-        Path tmp = null;
         try {
-            Path parent = target.getParentFile().toPath();
-            Files.createDirectories(parent);
-            tmp = Files.createTempFile(parent, target.getName() + ".", ".tmp");
-            try (OutputStreamWriter out = new OutputStreamWriter(Files.newOutputStream(tmp), StandardCharsets.UTF_8)) {
-                serializer.serialize(content, out);
-            }
-            try {
-                Files.move(tmp, target.toPath(), StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
-            } catch (AtomicMoveNotSupportedException e) {
-                Files.move(tmp, target.toPath(), StandardCopyOption.REPLACE_EXISTING);
-            }
+            AtomicFiles.writeUtf8(target.toPath(), out -> serializer.serialize(content, out));
             return true;
         } catch (IOException e) {
-            plugin.getLogger().severe("Failed to write migrated " + target.getName() + ": " + e.getMessage());
-            if (tmp != null) {
-                try {
-                    Files.deleteIfExists(tmp);
-                } catch (IOException cleanupFailure) {
-                    plugin.getLogger().warning("Also failed to clean up leftover " + tmp.getFileName() + ": " + cleanupFailure.getMessage());
-                }
-            }
+            logger.severe("Failed to write migrated " + target.getName() + ": " + e.getMessage());
             return false;
         }
     }

@@ -126,9 +126,10 @@ public final class ConfigMigrations {
      * @param fromVersion      the disk file's current {@code version}
      * @param toVersion        the bundled default's {@code version}
      * @param mergeMissingKeys whether to deep-merge bundled keys absent from {@code disk} afterwards
+     * @return {@code true} if any migration step ran or any missing key was added
      */
-    public static void apply(String resourceName, MappingNode disk, MappingNode bundled,
-                              String fromVersion, String toVersion, boolean mergeMissingKeys) {
+    public static boolean apply(String resourceName, MappingNode disk, MappingNode bundled,
+                                String fromVersion, String toVersion, boolean mergeMissingKeys) {
         List<ConfigMigrationStep> applicable = STEPS.stream()
                 .filter(step -> step.resourceName().equals(resourceName))
                 .filter(step -> VersionComparator.compare(step.targetVersion(), fromVersion) > 0
@@ -136,23 +137,26 @@ public final class ConfigMigrations {
                 .sorted((a, b) -> VersionComparator.compare(a.targetVersion(), b.targetVersion()))
                 .toList();
 
+        boolean changed = !applicable.isEmpty();
         for (ConfigMigrationStep step : applicable) {
             step.apply(disk);
         }
 
         if (mergeMissingKeys) {
-            mergeMissing(disk, bundled);
+            changed |= mergeMissing(disk, bundled);
         }
+        return changed;
     }
 
     /**
      * Appends every {@code source} tuple missing from {@code target} (carrying
      * over the bundled file's own comments on that key) and recurses into
-     * nested mappings both sides already share - mirrors the old
-     * {@code Map.put}-based merge's semantics (new keys are appended, same as
-     * a {@code LinkedHashMap} would), just against {@link Node}s instead.
+     * nested mappings both sides already share.
+     *
+     * @return {@code true} if at least one missing key was inserted
      */
-    private static void mergeMissing(MappingNode target, MappingNode source) {
+    private static boolean mergeMissing(MappingNode target, MappingNode source) {
+        boolean changed = false;
         List<NodeTuple> additions = new ArrayList<>();
         for (NodeTuple sourceTuple : source.getValue()) {
             String key = sourceTuple.getKeyNode() instanceof org.yaml.snakeyaml.nodes.ScalarNode scalar
@@ -164,7 +168,7 @@ public final class ConfigMigrations {
                 additions.add(sourceTuple);
             } else if (existing.getValueNode() instanceof MappingNode targetChild
                     && sourceTuple.getValueNode() instanceof MappingNode sourceChild) {
-                mergeMissing(targetChild, sourceChild);
+                changed |= mergeMissing(targetChild, sourceChild);
             }
         }
 
@@ -172,6 +176,8 @@ public final class ConfigMigrations {
             List<NodeTuple> merged = new ArrayList<>(target.getValue());
             merged.addAll(additions);
             target.setValue(merged);
+            changed = true;
         }
+        return changed;
     }
 }

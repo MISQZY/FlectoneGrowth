@@ -1,20 +1,26 @@
 package org.misqzy.flectonegrowth.bukkit.config;
 
 import org.bukkit.plugin.java.JavaPlugin;
-import org.misqzy.flectonegrowth.bukkit.integration.FlectonePulseServerIdResolver;
 import org.misqzy.flectonegrowth.common.config.ConfigView;
+import org.misqzy.flectonegrowth.common.config.migration.YamlNodeOps;
+import org.misqzy.flectonegrowth.common.log.PluginLog;
+import org.misqzy.flectonegrowth.common.storage.AtomicFiles;
+import org.yaml.snakeyaml.DumperOptions;
+import org.yaml.snakeyaml.LoaderOptions;
+import org.yaml.snakeyaml.Yaml;
+import org.yaml.snakeyaml.error.YAMLException;
+import org.yaml.snakeyaml.nodes.MappingNode;
+import org.yaml.snakeyaml.nodes.Node;
 
 import java.io.File;
 import java.io.IOException;
+import java.io.InputStreamReader;
 import java.nio.charset.StandardCharsets;
-import java.nio.file.AtomicMoveNotSupportedException;
 import java.nio.file.Files;
 import java.nio.file.Path;
-import java.nio.file.StandardCopyOption;
-import java.util.ArrayList;
-import java.util.List;
 import java.util.Objects;
 import java.util.UUID;
+import java.util.logging.Logger;
 
 /**
  * Resolves this server's top-level {@code server} identifier, generating and
@@ -66,51 +72,46 @@ public final class ServerIdProvisioner {
         persist(plugin, sanitized);
     }
 
-    /** Escapes a single-quoted YAML scalar value (doubling {@code '} to {@code ''}). */
-    static String yamlSingleQuoted(String value) {
-        return "'" + value.replace("'", "''") + "'";
+    private static void persist(JavaPlugin plugin, String serverId) {
+        Path configPath = new File(plugin.getDataFolder(), "config.yml").toPath();
+        persistToFile(configPath, plugin.getLogger(), serverId);
     }
 
-    /** Replaces an existing top-level {@code server:} line if there is one, otherwise inserts one at the top (atomic write). */
-    private static void persist(JavaPlugin plugin, String serverId) {
+    /**
+     * Rewrites the top-level {@code server} entry using SnakeYAML's comment-preserving node
+     * tree and atomic fsynced move, avoiding BOM, quoted-key, duplicate-key, and multiline hazards.
+     */
+    static void persistToFile(Path configPath, Logger logger, String serverId) {
         String safeId = sanitize(serverId);
         if (safeId.isEmpty()) return;
-        File configFile = new File(plugin.getDataFolder(), "config.yml");
-        Path tmp = null;
+
+        LoaderOptions loaderOptions = new LoaderOptions();
+        loaderOptions.setProcessComments(true);
+        loaderOptions.setAllowDuplicateKeys(false);
+        loaderOptions.setMaxAliasesForCollections(50);
+        loaderOptions.setNestingDepthLimit(32);
+
+        DumperOptions dumperOptions = new DumperOptions();
+        dumperOptions.setDefaultFlowStyle(DumperOptions.FlowStyle.BLOCK);
+        dumperOptions.setProcessComments(true);
+
+        Yaml composer = new Yaml(loaderOptions);
+        Yaml serializer = new Yaml(dumperOptions);
+
         try {
-            Path configPath = configFile.toPath();
-            List<String> lines = Files.readAllLines(configPath, StandardCharsets.UTF_8);
-            List<String> updated = new ArrayList<>(lines.size() + 1);
-            String renderedLine = "server: " + yamlSingleQuoted(safeId);
-            boolean replaced = false;
-
-            for (String line : lines) {
-                if (!replaced && line.matches("^server:\\s*.*$")) {
-                    updated.add(renderedLine);
-                    replaced = true;
-                } else {
-                    updated.add(line);
-                }
+            Node composed;
+            try (InputStreamReader reader = new InputStreamReader(Files.newInputStream(configPath), StandardCharsets.UTF_8)) {
+                composed = composer.compose(reader);
             }
-            if (!replaced) updated.add(0, renderedLine);
-
-            tmp = Files.createTempFile(configPath.getParent(), configFile.getName() + ".", ".tmp");
-            Files.write(tmp, updated, StandardCharsets.UTF_8);
-            try {
-                Files.move(tmp, configPath, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
-            } catch (AtomicMoveNotSupportedException e) {
-                Files.move(tmp, configPath, StandardCopyOption.REPLACE_EXISTING);
+            if (!(composed instanceof MappingNode root)) {
+                logger.warning("Cannot save server id to " + configPath.getFileName() + ": file does not contain a YAML mapping.");
+                return;
             }
-            plugin.getLogger().info("Saved server id \"" + safeId + "\" to config.yml");
-        } catch (IOException e) {
-            if (tmp != null) {
-                try {
-                    Files.deleteIfExists(tmp);
-                } catch (IOException cleanupEx) {
-                    e.addSuppressed(cleanupEx);
-                }
-            }
-            org.misqzy.flectonegrowth.common.log.PluginLog.error(plugin.getLogger(), "Saving server id to config.yml", e);
+            YamlNodeOps.putScalarString(root, "server", safeId);
+            AtomicFiles.writeUtf8(configPath, out -> serializer.serialize(root, out));
+            logger.info("Saved server id \"" + safeId + "\" to " + configPath.getFileName());
+        } catch (IOException | YAMLException e) {
+            PluginLog.error(logger, "Saving server id to config.yml", e);
         }
     }
 }
