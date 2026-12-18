@@ -25,14 +25,14 @@ import java.util.OptionalLong;
  * it being present.</p>
  *
  * <p>Every per-player method only has data for players FlectoneGrowth is
- * actively tracking, i.e. currently online and finished loading - height/gender/
- * growth timing are computed from live entity state (Bukkit's Attribute API,
- * played time), not something persisted for offline players. An empty
+ * actively tracking, i.e. currently online and finished loading. An empty
  * {@link Optional}/{@link OptionalLong} means "not tracked right now", not
  * zero or false.</p>
  *
- * <p><b>Thread safety:</b> per-player methods read Bukkit {@link Player}
- * attributes/statistics and MUST be called from the server's main thread.</p>
+ * <p><b>Thread safety:</b> all methods read thread-safe in-memory snapshots
+ * without touching Bukkit/NMS entity attributes or statistics, so they may
+ * safely be called from either the main thread or async threads (chat, TAB,
+ * scoreboards, web hooks).</p>
  */
 public interface FlectoneGrowthAPI {
 
@@ -51,8 +51,18 @@ public interface FlectoneGrowthAPI {
     /** This player's gender key, e.g. {@code "male"} - one of {@code gender.yml}'s configured {@code types}. */
     Optional<String> getGender(Player player);
 
-    /** Localized display name for {@link #getGender(Player)}, e.g. {@code "Male"}. */
+    /** Localized display name for {@link #getGender(Player)} in the server's default locale, e.g. {@code "Male"}. */
     Optional<String> getGenderDisplayName(Player player);
+
+    /**
+     * Localized display name for {@link #getGender(Player)} in {@code locale}
+     * (accepting both short codes like {@code "ru"} and client locales like
+     * {@code "ru_RU"}, falling back to the server's default locale when
+     * {@code locale} is {@code null} or not loaded).
+     */
+    default Optional<String> getGenderDisplayName(Player player, String locale) {
+        return getGenderDisplayName(player);
+    }
 
     /** Growth progress toward this player's target, in {@code [0.0, 1.0]}. A player with a custom height reads as fully progressed. */
     Optional<Double> getGrowthProgress(Player player);

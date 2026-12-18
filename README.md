@@ -92,9 +92,9 @@ client-side mod.
   chat/TAB/scoreboard threads and supporting offline players too.
 - **API for other plugins.** A typed, read-only Java API
   (`FlectoneGrowthAPI`) registered through Bukkit's `ServicesManager`.
-  Per-player methods return `Optional`/`OptionalLong` for currently online,
-  loaded players only (main thread only; empty `Optional` when offline or
-  still loading).
+  Per-player methods read thread-safe in-memory snapshots (safe from main
+  and async threads) and return `Optional`/`OptionalLong` for currently
+  online, loaded players (empty when offline or still loading).
 - **Per-integration toggles.** `integrations.yml` lets you turn off
   PlaceholderAPI support or any individual part of the FlectonePulse
   integration independently. Everything defaults to on.
