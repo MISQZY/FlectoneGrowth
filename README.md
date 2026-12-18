@@ -41,7 +41,7 @@ Clean defaults for quick setup, deep configuration for networks and roleplay ser
 | Per-player Minecraft client language detection (`en`, `ru`, custom locales) | ✅ | ❌ |
 | 4 storage backends (H2, MySQL, MariaDB, YAML) + live `/fg migrate storage` | ✅ | ⚠️ (usually 1–2) |
 | Lazy SHA-256-verified SQL driver loading via Libby (~3 MB universal JAR) | ✅ | ❌ |
-| Thread-safe PlaceholderAPI (14 placeholders, offline players) & Java API + Events | ✅ | ⚠️ (sync-only) |
+| Thread-safe PlaceholderAPI (15 placeholders + `%rel_*%`, offline) & Java API + Events | ✅ | ⚠️ (sync-only) |
 | Native **FlectonePulse** integration (`<fcolor:N>`, server ID, message dispatch) | ✅ | ❌ |
 | Comment-preserving automatic config & database migrations | ✅ | ❌ |
 | Zero client mods or resource packs needed | ✅ | ✅ |
@@ -151,7 +151,7 @@ All messages support standard **MiniMessage** tags alongside custom theme tags:
 
 ## 🧩 Placeholders (PlaceholderAPI)
 
-All 14 placeholders are **async-safe** (backed by volatile snapshots & cached offline lookups) and work for both online and offline players:
+All 15 placeholders are **async-safe** (backed by volatile snapshots & cached offline lookups) and work for both online and offline players:
 
 | Placeholder | Output |
 |---|---|
@@ -163,19 +163,25 @@ All 14 placeholders are **async-safe** (backed by volatile snapshots & cached of
 | `%flectonegrowth_scale_min%` | Configured minimum raw scale (works without player context) |
 | `%flectonegrowth_scale_max%` | Player's gender-aware maximum raw scale |
 | `%flectonegrowth_gender%` | Localized gender display name |
+| `%flectonegrowth_gender_key%` | Raw unlocalized gender key (e.g. `male`, `female`) |
 | `%flectonegrowth_growth_remaining_seconds%` | Remaining seconds until full growth (`0` when custom/full) |
-| `%flectonegrowth_growth_remaining_formatted%` | Human-readable remaining time in viewer's locale |
+| `%flectonegrowth_growth_remaining_formatted%` | Human-readable remaining time in player's locale |
 | `%flectonegrowth_growth_percentage%` | Whole-number growth progress percentage (e.g. `42%`) |
 | `%flectonegrowth_growth_max_reached%` | `true` / `false` whether natural max growth is reached |
 | `%flectonegrowth_growth_active%` | `true` / `false` whether natural growth is still progressing |
 | `%flectonegrowth_has_custom_scale%` | `true` / `false` whether a manual custom height is set |
+
+**Multi-language belowname / TAB / chat (viewer-localized):**
+- **`%rel_flectonegrowth_<key>%`** *(FlectonePulse & standard PAPI)* — renders the subject's data in the **viewer's** client language (e.g. `%rel_flectonegrowth_gender%`, `%rel_flectonegrowth_height_full%`, `%rel_flectonegrowth_growth_remaining_formatted%`).
+- **`%rel_flectonegrowth_target_<key>%`** *(NEZNAMY/TAB)* — same, with inverted `(viewer, target)` argument order.
+- **Explicit locale suffix** — append `_<locale>` or `_server` to `gender`, `height_full`, or `growth_remaining_formatted` (e.g. `%flectonegrowth_gender_ru%`, `%flectonegrowth_height_full_en%`, `%flectonegrowth_gender_server%`) to force a specific language regardless of the player's client locale.
 
 ## 🤝 Integration with Plugins & Developer API
 
 | Integration | What it adds |
 |---|---|
 | 💬 **[FlectonePulse](https://github.com/Flectone/FlectonePulse)** | Reuses configured `server-id`, routes chat through FlectonePulse's pipeline, and inherits its `<fcolor:N>` color palette (each toggleable in `integrations.yml`) |
-| 🧩 **[PlaceholderAPI](https://github.com/PlaceholderAPI/PlaceholderAPI)** | 14 async-safe `%flectonegrowth_*%` placeholders with offline player support |
+| 🧩 **[PlaceholderAPI](https://github.com/PlaceholderAPI/PlaceholderAPI)** | 15 async-safe `%flectonegrowth_*%` placeholders, viewer-localized `%rel_flectonegrowth_*%`, explicit locale suffixes, and offline support |
 | 🗣️ **Geyser / Floodgate** | `VARCHAR(32)` usernames so prefixed Bedrock gamertags never truncate |
 | ⚙️ **Java API & Events** | Thread-safe `FlectoneGrowthAPI` via Bukkit `ServicesManager` + `PlayerScaleChangeEvent`, `PlayerGenderChangeEvent`, `PlayerMaxGrowthReachedEvent` |
 

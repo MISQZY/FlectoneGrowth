@@ -195,6 +195,25 @@ class PlaceholderAPIHookTest {
             // Unknown key returns null; null viewer falls back to subject's locale.
             assertNull(hook.onPlaceholderRequest(enOwner, ruViewer, "nonexistent"));
             assertEquals("Male", hook.onPlaceholderRequest(enOwner, null, "gender"));
+
+            // Raw gender key (language-independent)
+            assertEquals("male", hook.onRequest(enOwner, "gender_key"));
+            assertEquals("female", hook.onRequest(ruViewer, "gender_key"));
+            assertEquals("male", hook.onPlaceholderRequest(enOwner, ruViewer, "gender_key"));
+
+            // Explicit locale suffixes override owner's client language (ideal for per-locale FlectonePulse configs)
+            assertEquals("Мужской", hook.onRequest(enOwner, "gender_ru"));
+            assertEquals("Мужской", hook.onRequest(enOwner, "gender_ru_ru"));
+            assertEquals("Female", hook.onRequest(ruViewer, "gender_en"));
+            assertEquals("Female", hook.onRequest(ruViewer, "gender_server")); // server default is "en"
+            assertTrue(hook.onRequest(enOwner, "height_full_ru").endsWith(" м"));
+            assertTrue(hook.onRequest(ruViewer, "height_full_en").endsWith(" m"));
+            assertTrue(hook.onRequest(enOwner, "growth_remaining_formatted_ru").contains("м"));
+            assertTrue(hook.onRequest(ruViewer, "growth_remaining_formatted_en").contains("m"));
+
+            // Unknown locale suffix returns null rather than silently matching
+            assertNull(hook.onRequest(enOwner, "gender_zz"));
+            assertNull(hook.onRequest(enOwner, "height_full_"));
         } finally {
             core.shutdown();
         }

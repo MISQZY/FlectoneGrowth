@@ -41,7 +41,7 @@ FlectoneGrowth — это **плагин для серверов Minecraft**, к
 | Автоопределение языка клиента Minecraft (`en`, `ru`, свои локализации) | ✅ | ❌ |
 | 4 хранилища (H2, MySQL, MariaDB, YAML) + команда `/fg migrate storage` | ✅ | ⚠️ (обычно 1–2) |
 | Ленивая загрузка JDBC-драйверов через Libby с проверкой SHA-256 (~3 МБ JAR) | ✅ | ❌ |
-| Потокобезопасный PlaceholderAPI (14 плейсхолдеров, оффлайн) + Java API и события | ✅ | ⚠️ (только main thread) |
+| Потокобезопасный PlaceholderAPI (15 плейсхолдеров + `%rel_*%`, оффлайн) + Java API и события | ✅ | ⚠️ (только main thread) |
 | Нативная интеграция с **FlectonePulse** (`<fcolor:N>`, `server-id`, отправка сообщений) | ✅ | ❌ |
 | Автомиграция конфигов и БД с сохранением комментариев и резервными копиями | ✅ | ❌ |
 | Не требует модов или ресурспаков на клиенте | ✅ | ✅ |
@@ -151,7 +151,7 @@ types:
 
 ## 🧩 Плейсхолдеры (PlaceholderAPI)
 
-Все 14 плейсхолдеров **потокобезопасны** (можно использовать в async-чате, TAB и скорбордах) и поддерживают оффлайн-игроков:
+Все 15 плейсхолдеров **потокобезопасны** (можно использовать в async-чате, TAB и скорбордах) и поддерживают оффлайн-игроков:
 
 | Плейсхолдер | Результат |
 |---|---|
@@ -163,6 +163,7 @@ types:
 | `%flectonegrowth_scale_min%` | Минимальный множитель `scale` (работает без игрока) |
 | `%flectonegrowth_scale_max%` | Максимальный множитель `scale` с учётом пола |
 | `%flectonegrowth_gender%` | Локализованное название пола |
+| `%flectonegrowth_gender_key%` | Сырой непереведённый ключ пола (напр. `male`, `female`) |
 | `%flectonegrowth_growth_remaining_seconds%` | Осталось секунд до полного роста (`0`, если вырос или кастом) |
 | `%flectonegrowth_growth_remaining_formatted%` | Остаток времени в читаемом виде на языке игрока |
 | `%flectonegrowth_growth_percentage%` | Прогресс роста в целых процентах (напр. `42%`) |
@@ -170,12 +171,17 @@ types:
 | `%flectonegrowth_growth_active%` | `true` / `false` — продолжается ли сейчас естественный рост |
 | `%flectonegrowth_has_custom_scale%` | `true` / `false` — установлен ли ручной кастомный рост |
 
+**Локализация для смотрящего (belowname / TAB / чат):**
+- **`%rel_flectonegrowth_<key>%`** *(FlectonePulse и стандарт PAPI)* — берёт данные владельца и переводит их на **язык смотрящего** (напр. `%rel_flectonegrowth_gender%`, `%rel_flectonegrowth_height_full%`, `%rel_flectonegrowth_growth_remaining_formatted%`).
+- **`%rel_flectonegrowth_target_<key>%`** *(NEZNAMY/TAB)* — то же самое для плагинов с обратным порядком аргументов `(viewer, target)`.
+- **Явный суффикс локали** — добавьте `_<locale>` или `_server` к `gender`, `height_full` или `growth_remaining_formatted` (напр. `%flectonegrowth_gender_ru%`, `%flectonegrowth_height_full_en%`, `%flectonegrowth_gender_server%`), чтобы зафиксировать язык независимо от локали клиента.
+
 ## 🤝 Интеграции и API для разработчиков
 
 | Интеграция | Что добавляет |
 |---|---|
 | 💬 **[FlectonePulse](https://github.com/Flectone/FlectonePulse)** | Переиспользует `server-id`, отправляет сообщения через пайплайн FlectonePulse и подтягивает палитру `<fcolor:N>` (каждый пункт отключается в `integrations.yml`) |
-| 🧩 **[PlaceholderAPI](https://github.com/PlaceholderAPI/PlaceholderAPI)** | 14 потокобезопасных плейсхолдеров `%flectonegrowth_*%` с поддержкой оффлайн-игроков |
+| 🧩 **[PlaceholderAPI](https://github.com/PlaceholderAPI/PlaceholderAPI)** | 15 потокобезопасных плейсхолдеров `%flectonegrowth_*%`, `%rel_flectonegrowth_*%` на языке смотрящего, суффиксы локали и поддержка оффлайн-игроков |
 | 🗣️ **Geyser / Floodgate** | `VARCHAR(32)` для ников — префиксные Bedrock-имена не обрезаются |
 | ⚙️ **Java API и события** | Потокобезопасный `FlectoneGrowthAPI` через Bukkit `ServicesManager` + события `PlayerScaleChangeEvent`, `PlayerGenderChangeEvent`, `PlayerMaxGrowthReachedEvent` |
 

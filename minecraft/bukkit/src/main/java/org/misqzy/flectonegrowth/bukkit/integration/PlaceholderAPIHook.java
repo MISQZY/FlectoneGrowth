@@ -50,6 +50,7 @@ public final class PlaceholderAPIHook extends PlaceholderExpansion implements Re
             "%flectonegrowth_scale_min%",
             "%flectonegrowth_scale_max%",
             "%flectonegrowth_gender%",
+            "%flectonegrowth_gender_key%",
             "%flectonegrowth_growth_remaining_seconds%",
             "%flectonegrowth_growth_remaining_formatted%",
             "%flectonegrowth_growth_percentage%",
@@ -59,6 +60,12 @@ public final class PlaceholderAPIHook extends PlaceholderExpansion implements Re
     );
 
     private static final String TARGET_PREFIX = "target_";
+    /** Localized placeholders that accept an explicit {@code _<locale>} or {@code _server} suffix (e.g. {@code gender_ru}). */
+    private static final List<String> LOCALIZABLE_KEYS = List.of(
+            "gender",
+            "height_full",
+            "growth_remaining_formatted"
+    );
 
     private static final Set<String> PLACEHOLDER_KEYS = PLACEHOLDERS.stream()
             .map(p -> p.substring("%flectonegrowth_".length(), p.length() - 1))
@@ -110,15 +117,43 @@ public final class PlaceholderAPIHook extends PlaceholderExpansion implements Re
     @Override public boolean persist() { return true; }
     @Override public @NotNull List<String> getPlaceholders() { return PLACEHOLDERS; }
 
+    private record ParsedPlaceholder(String key, String explicitLocale, boolean hasExplicitLocale) {}
+
+    /**
+     * Parses a placeholder identifier, accepting exact keys in {@link #PLACEHOLDER_KEYS}
+     * as well as explicit locale suffixes on {@link #LOCALIZABLE_KEYS} (e.g. {@code gender_ru},
+     * {@code height_full_en}, {@code growth_remaining_formatted_server}).
+     */
+    private ParsedPlaceholder parsePlaceholder(String rawKey) {
+        if (PLACEHOLDER_KEYS.contains(rawKey)) {
+            return new ParsedPlaceholder(rawKey, null, false);
+        }
+        for (String base : LOCALIZABLE_KEYS) {
+            String prefix = base + "_";
+            if (!rawKey.startsWith(prefix)) continue;
+            String suffix = rawKey.substring(prefix.length());
+            if (suffix.isEmpty()) return null;
+            if ("server".equals(suffix)) {
+                return new ParsedPlaceholder(base, null, true);
+            }
+            String resolved = core.messages().resolveLocale(suffix);
+            if (resolved != null) {
+                return new ParsedPlaceholder(base, resolved, true);
+            }
+            return null;
+        }
+        return null;
+    }
+
     @Override
     public String onRequest(@Nullable OfflinePlayer offlinePlayer, @NotNull String params) {
         if (params == null) return null;
-        String key = params.toLowerCase(Locale.ROOT);
-        if (!PLACEHOLDER_KEYS.contains(key)) return null;
+        ParsedPlaceholder parsed = parsePlaceholder(params.toLowerCase(Locale.ROOT));
+        if (parsed == null) return null;
 
         GrowthEngine engine = core.growthEngine();
         if (offlinePlayer == null) {
-            return switch (key) {
+            return switch (parsed.key()) {
                 case "height_min" -> ScaleMath.formatValue(engine.minScale());
                 case "scale_min" -> ScaleMath.formatRaw(engine.minScale());
                 default -> "";
@@ -126,10 +161,15 @@ public final class PlaceholderAPIHook extends PlaceholderExpansion implements Re
         }
 
         UUID uuid = offlinePlayer.getUniqueId();
-        String locale = engine.isLoaded(uuid)
-                ? core.messages().resolveLocale(engine.clientLocaleOf(uuid))
-                : null;
-        return resolveForSubject(engine, offlinePlayer, key, locale);
+        String locale;
+        if (parsed.hasExplicitLocale()) {
+            locale = parsed.explicitLocale(); // null for "_server" -> server's configured default locale
+        } else {
+            locale = engine.isLoaded(uuid)
+                    ? core.messages().resolveLocale(engine.clientLocaleOf(uuid))
+                    : null;
+        }
+        return resolveForSubject(engine, offlinePlayer, parsed.key(), locale);
     }
 
     /**
@@ -204,6 +244,7 @@ public final class PlaceholderAPIHook extends PlaceholderExpansion implements Re
                 engine::minScale,
                 () -> engine.maxScaleFor(profile.gender()),
                 () -> core.genderDisplayName(profile.gender(), locale),
+                () -> profile.gender().key(),
                 () -> engine.secondsUntilFullGrowth(profile),
                 () -> engine.growthProgress(profile),
                 () -> engine.isAtMaxGrowth(profile),
@@ -307,6 +348,7 @@ public final class PlaceholderAPIHook extends PlaceholderExpansion implements Re
             case "scale_min" -> ScaleMath.formatRaw(data.min().getAsDouble());
             case "scale_max" -> ScaleMath.formatRaw(data.max().getAsDouble());
             case "gender" -> data.genderDisplayName().get();
+            case "gender_key" -> data.genderKey().get();
             case "growth_remaining_seconds" -> String.valueOf(data.secondsRemaining().getAsLong());
             case "growth_remaining_formatted" -> TimeFormatter.format(data.secondsRemaining().getAsLong(), core.messages(), locale);
             case "growth_percentage" -> ScaleMath.formatPercentage(data.progress().getAsDouble());
@@ -323,6 +365,7 @@ public final class PlaceholderAPIHook extends PlaceholderExpansion implements Re
             DoubleSupplier min,
             DoubleSupplier max,
             Supplier<String> genderDisplayName,
+            Supplier<String> genderKey,
             LongSupplier secondsRemaining,
             DoubleSupplier progress,
             BooleanSupplier atMax,
