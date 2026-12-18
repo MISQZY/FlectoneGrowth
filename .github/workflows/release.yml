@@ -5,14 +5,38 @@ on:
     tags:
       - 'v*'
 
-permissions:
-  contents: write
+permissions: {}
 
 jobs:
-  release:
+  build:
     runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    outputs:
+      version: ${{ steps.meta.outputs.version }}
+      prerelease: ${{ steps.meta.outputs.prerelease }}
     steps:
       - uses: actions/checkout@v4
+
+      - name: Validate release tag matches gradle.properties
+        id: meta
+        shell: bash
+        run: |
+          TAG_VERSION="${GITHUB_REF_NAME#v}"
+          PROP_VERSION=$(grep '^pluginVersion=' gradle.properties | cut -d'=' -f2 | tr -d '\r')
+          if [[ "$TAG_VERSION" != "$PROP_VERSION" ]]; then
+            echo "::error::Tag ${GITHUB_REF_NAME} does not match pluginVersion=${PROP_VERSION} in gradle.properties"
+            exit 1
+          fi
+          echo "version=${PROP_VERSION}" >> "$GITHUB_OUTPUT"
+          if [[ "$TAG_VERSION" == *-* ]]; then
+            echo "prerelease=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "prerelease=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - uses: gradle/actions/wrapper-validation@v4
 
       - uses: actions/setup-java@v4
         with:
@@ -20,14 +44,50 @@ jobs:
           java-version: 21
 
       - uses: gradle/actions/setup-gradle@v4
+        with:
+          cache-disabled: true
 
       - name: Build and verify
-        run: ./gradlew build --no-daemon
+        run: ./gradlew clean build --no-daemon
+
+      - name: Verify artifacts and generate SHA256SUMS
+        shell: bash
+        run: |
+          VERSION="${{ steps.meta.outputs.version }}"
+          mkdir -p release-dist
+          cp "minecraft/bukkit/build/libs/FlectoneGrowth-Bukkit-${VERSION}.jar" release-dist/
+          cp "minecraft/velocity/build/libs/FlectoneGrowth-Velocity-${VERSION}.jar" release-dist/
+          (cd release-dist && sha256sum *.jar > SHA256SUMS.txt)
+          cat release-dist/SHA256SUMS.txt
+
+      - name: Upload release artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-dist
+          path: release-dist/*
+          if-no-files-found: error
+          retention-days: 7
+
+  publish:
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - name: Download release artifacts
+        uses: actions/download-artifact@v4
+        with:
+          name: release-dist
+          path: release-dist
 
       - name: Publish GitHub Release
         uses: softprops/action-gh-release@v2
         with:
           generate_release_notes: true
+          prerelease: ${{ needs.build.outputs.prerelease == 'true' }}
+          fail_on_unmatched_files: true
           files: |
-            minecraft/bukkit/build/libs/FlectoneGrowth-Bukkit-*.jar
-            minecraft/velocity/build/libs/FlectoneGrowth-Velocity-*.jar
+            release-dist/FlectoneGrowth-Bukkit-${{ needs.build.outputs.version }}.jar
+            release-dist/FlectoneGrowth-Velocity-${{ needs.build.outputs.version }}.jar
+            release-dist/SHA256SUMS.txt

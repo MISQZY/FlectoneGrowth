@@ -49,10 +49,9 @@ storage:
     # Prepended to every table name (flectonegrowth_scales, etc.) - no
     # trailing '_' needed, it's added automatically. Must start with a letter
     # and contain only letters, digits, and '_' (up to 32 chars).
-    # Existing playergrowth_* or flectonegrowth_* tables in the same database
-    # are automatically renamed to this prefix on startup (see LegacyTableMigration).
-    # If running multiple instances in one physical database, give every instance
-    # its own non-default prefix before first startup (or use separate databases).
+    # Pre-rebrand playergrowth_* tables are automatically renamed when using the
+    # default 'flectonegrowth' prefix (see LegacyTableMigration). Setting a custom
+    # non-default prefix creates a separate isolated table set.
     # Only used by MYSQL/MARIADB/H2 - ignored by YAML storage.
     table-prefix: 'flectonegrowth'
     # Raw JDBC URL query string appended after '?', e.g.

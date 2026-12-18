@@ -12,6 +12,8 @@ repositories {
 val velocityPluginJar = configurations.create("velocityPluginJar") {
     isCanBeConsumed = false
     isCanBeResolved = true
+    // Only pull :minecraft:velocity's own jar artifact, never transitive dependencies unrelocated.
+    isTransitive = false
 }
 
 configurations.named("runtimeClasspath") {
@@ -49,7 +51,7 @@ dependencies {
     // though this module never calls BukkitCommandManager#registerBrigadier(). The
     // actual server jar always bundles brigadier at runtime (vanilla Minecraft uses
     // it internally), so this is compileOnly, matching spigot-api itself above.
-    compileOnly("com.mojang:brigadier:1.0.500")
+    compileOnly("com.mojang:brigadier:${project.findProperty("brigadierVersion")}")
 
     implementation("org.incendo:cloud-core:${project.findProperty("cloudCoreVersion")}")
     implementation("org.incendo:cloud-bukkit:${project.findProperty("cloudBukkitVersion")}")
@@ -79,7 +81,7 @@ dependencies {
     // SQL JDBC drivers (H2, MySQL, MariaDB) are NOT bundled here: core's LibbyDriverProvider
     // downloads only the configured backend's driver at runtime into plugins/FlectoneGrowth/libs
     // and loads it in an IsolatedClassLoader.
-    implementation("org.slf4j:slf4j-nop:2.0.17")
+    implementation("org.slf4j:slf4j-nop:${project.findProperty("slf4jVersion")}")
 
     testImplementation(platform("org.junit:junit-bom:${project.findProperty("junitVersion")}"))
     testImplementation("org.junit.jupiter:junit-jupiter")
@@ -100,8 +102,8 @@ tasks.named<com.github.jengelman.gradle.plugins.shadow.tasks.ShadowJar>("shadowJ
     archiveClassifier.set("premerge")
     destinationDirectory.set(layout.buildDirectory.dir("intermediates/shadow"))
     // Shadow 9 defaults to DuplicatesStrategy.EXCLUDE, which silently drops duplicate
-    // META-INF/services/* files (e.g. java.sql.Driver for MySQL/MariaDB) before
-    // ServiceFileTransformer can merge them.
+    // META-INF/services/* files (e.g. SLF4JServiceProvider / Kyori Adventure providers)
+    // before ServiceFileTransformer can merge them.
     filesMatching("META-INF/services/**") {
         duplicatesStrategy = DuplicatesStrategy.INCLUDE
     }
@@ -116,9 +118,9 @@ tasks.named<com.github.jengelman.gradle.plugins.shadow.tasks.ShadowJar>("shadowJ
     relocate("com.alessiodp.libby", "org.misqzy.flectonegrowth.bukkit.libs.libby")
     // Never bundle (or relocate) FlectonePulse's API - the real plugin supplies it.
     exclude("net/flectone/**")
-    // Strip JPMS descriptors, maven metadata, and cloud-annotations' javac processor.
+    // Strip JPMS descriptors, maven/gradle/proguard metadata, and cloud-annotations' javac processor.
     exclude("module-info.class", "META-INF/versions/*/module-info.class")
-    exclude("META-INF/maven/**")
+    exclude("META-INF/maven/**", "META-INF/gradle/**", "META-INF/proguard/**")
     exclude("META-INF/services/javax.annotation.processing.Processor")
 }
 
@@ -133,46 +135,24 @@ tasks.named("jar") {
 /**
  * Zip-merges this module's own shadowJar (already fully relocated, above)
  * with minecraft:velocity's plain jar output, as
- * `FlectoneGrowth-Bukkit-<version>.jar` - the one file this build actually
- * produces for anyone to install; minecraft:velocity no longer has a
- * distributable jar of its own to grab separately (its `jar` task output is
- * now purely an internal input to this one, consumed straight from its own
- * module's build/libs/). Works dropped into either a Bukkit-family server's
- * plugins/ folder (reads plugin.yml, loads FlectoneGrowthPlugin) or a
- * Velocity proxy's (reads velocity-plugin.json, loads
- * FlectoneGrowthVelocityPlugin).
+ * `FlectoneGrowth-Bukkit-<version>.jar` - a universal JAR that works dropped
+ * into either a Bukkit-family server's plugins/ folder (reads plugin.yml) or
+ * a Velocity proxy's (reads velocity-plugin.json), alongside the lightweight
+ * standalone `FlectoneGrowth-Velocity-<version>.jar`.
  *
- * Deliberately NOT done by adding minecraft:velocity as a compileOnly/
- * implementation dependency of this module and letting shadowJar merge it
- * directly: that route was tried and reverted after decompiling the actual
- * merged output with javap - shadowJar's relocators rewrite EVERY class's
- * bytecode uniformly, including velocity's. FlectoneGrowthVelocityPlugin's
- * constructor is annotated @com.google.inject.Inject (via Lombok's
- * onConstructor_) for Velocity's own injector to find via reflection at
- * plugin-load time; the guice relocation above rewrote that to
- * @org.misqzy.flectonegrowth.bukkit.libs.guice.Inject in the merged class
- * file, which Velocity's own (unrelocated) Guice on the proxy's classpath
- * would never recognize as an injection point - a real, verified breakage,
- * not a hypothetical. Shadow's per-relocator `exclude(...)` doesn't help
- * either: it's matched against the class being relocated *to* (i.e. paths
- * under com.google.inject.**), not which class is doing the referencing, so
- * excluding org.misqzy.flectonegrowth.velocity.** there is simply a no-op
- * (confirmed by testing it before writing this version).
- *
- * This merge-after-the-fact approach sidesteps the problem entirely: nothing
- * from minecraft:velocity's jar ever passes through this module's relocators
- * at all, so FlectoneGrowthVelocityPlugin's bytecode stays byte-for-byte
- * identical to what minecraft:velocity's own `jar` task already produces
- * (Guice's own Inject annotation class itself isn't bundled here either way -
- * Velocity supplies it externally from the proxy's own classpath, same as
- * always; only the *reference* to it needed to stay untouched).
+ * Deliberately merged AFTER Shadow rather than passed through shadowJar's
+ * relocators: shadowJar rewrites every class's bytecode uniformly, so
+ * `relocate("org.slf4j", ...)` above would rewrite `FlectoneGrowthVelocityPlugin`'s
+ * `org.slf4j.Logger` constructor parameter and break Velocity's Guice injection.
+ * Merging after the fact keeps `FlectoneGrowthVelocityPlugin`'s bytecode
+ * byte-for-byte identical to `:minecraft:velocity:jar`.
  */
 val shadowJarTask = tasks.named<com.github.jengelman.gradle.plugins.shadow.tasks.ShadowJar>("shadowJar")
 
 val pluginJar = tasks.register<Jar>("pluginJar") {
     dependsOn(shadowJarTask)
     group = "build"
-    description = "Merges the Bukkit shadowJar and the Velocity jar into the one FlectoneGrowth-Bukkit-<version>.jar this build installs."
+    description = "Merges the Bukkit shadowJar and the Velocity jar into the universal FlectoneGrowth-Bukkit-<version>.jar."
     archiveBaseName.set("FlectoneGrowth-Bukkit")
     archiveClassifier.set("")
     archiveVersion.set(project.version.toString())
@@ -186,7 +166,7 @@ val pluginJar = tasks.register<Jar>("pluginJar") {
     from(velocityPluginJar.elements.map { files -> files.map { zipTree(it) } })
 }
 
-tasks.build {
+tasks.assemble {
     dependsOn(pluginJar)
 }
 

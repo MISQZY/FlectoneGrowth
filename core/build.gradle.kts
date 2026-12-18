@@ -12,7 +12,7 @@ dependencies {
     // JDBC drivers load via IsolatedClassLoader + DriverBackedDataSource).
     implementation("net.flectone:libby-core:${project.findProperty("libbyVersion")}")
 
-    compileOnly("org.jetbrains:annotations:24.1.0")
+    compileOnly("org.jetbrains:annotations:${project.findProperty("annotationsVersion")}")
 
     testImplementation(platform("org.junit:junit-bom:${project.findProperty("junitVersion")}"))
     testImplementation("org.junit.jupiter:junit-jupiter")

@@ -15,6 +15,9 @@ allprojects {
 }
 
 subprojects {
+    // Skip intermediate container projects (e.g. :minecraft) so Gradle doesn't emit empty stray JARs.
+    if (subprojects.isNotEmpty()) return@subprojects
+
     apply(plugin = "java")
 
     java {

@@ -61,8 +61,14 @@ client-side mod.
 
 ### Storage
 
-- **Four backends:** H2 (embedded single-JVM, zero setup, the default),
+- **Four backends:** H2 (embedded single-JVM, zero external DB setup, the default),
   MySQL, MariaDB, or plain YAML files — switch with `storage.type`.
+- **Lazy runtime SQL driver loading.** To keep the distributable JAR lightweight (~3 MB),
+  the JDBC driver for the configured SQL backend (`H2`, `MYSQL`, or `MARIADB`) is downloaded
+  once from Maven Central via Flectone's Libby fork into `plugins/FlectoneGrowth/libs/`,
+  verified against a pinned SHA-256 checksum, and loaded inside an isolated classloader.
+  Air-gapped/offline servers can place the driver JAR manually at the path logged on startup
+  (or switch `storage.type` to `YAML`).
 - **Configurable table prefix.** `storage.database.table-prefix` (default
   `flectonegrowth`, separator added automatically) lets a network sharing
   one physical MySQL/MariaDB/H2 database run multiple FlectoneGrowth

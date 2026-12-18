@@ -9,7 +9,7 @@ newest first.
 
 - **Critical playtime & packaging fixes.**
   - Fixed session checkpointing so quitting records only the elapsed session delta (using a monotonic `System.nanoTime()` timer) instead of adding the cumulative total, and added a synchronous shutdown flush so online session playtime is preserved on server stop.
-  - Relocated all bundled JDBC drivers (H2, MySQL Connector/J, MariaDB Client) and Gson with merged `META-INF/services/java.sql.Driver`, preserved `Multi-Release: true` in the final plugin JAR manifest, and removed Guice + Guava in favor of direct constructor wiring (reducing the distributable JAR by ~3.9 MB).
+  - Switched SQL JDBC drivers (H2, MySQL Connector/J, MariaDB Client) to lazy, SHA-256-verified runtime loading in isolated classloaders via Flectone's Libby fork (`plugins/FlectoneGrowth/libs/`), preserved `Multi-Release: true` in the final plugin JAR manifest, and removed Guice + Guava in favor of direct constructor wiring (bringing the universal JAR down to ~2.9 MB).
   - Switched `LegacyText.PaperBridge` to Adventure `JSONOptions.compatibility()` so clickable/hoverable messages work on both Paper 1.20.5–1.21.4 and Paper 1.21.5+ / 26.2.
 - **Concurrency, security, and storage hardening.**
   - Serialized per-player async storage operations, prevented half-loaded/ghost profiles from entering `ProfileCache`, and made incoming cross-server sync messages re-read authoritative database state instead of trusting raw packet values.
