@@ -91,8 +91,10 @@ client-side mod.
   below and via `/papi info flectonegrowth`), safe to evaluate from async
   chat/TAB/scoreboard threads and supporting offline players too.
 - **API for other plugins.** A typed, read-only Java API
-  (`FlectoneGrowthAPI`) registered through Bukkit's `ServicesManager`.
-  Per-player methods read thread-safe in-memory snapshots (safe from main
+  (`FlectoneGrowthAPI`) registered through Bukkit's `ServicesManager`,
+  plus Bukkit events (`PlayerScaleChangeEvent`, `PlayerGenderChangeEvent`,
+  `PlayerMaxGrowthReachedEvent` in `org.misqzy.flectonegrowth.bukkit.api.event`).
+  Per-player API methods read thread-safe in-memory snapshots (safe from main
   and async threads) and return `Optional`/`OptionalLong` for currently
   online, loaded players (empty when offline or still loading).
 - **Per-integration toggles.** `integrations.yml` lets you turn off

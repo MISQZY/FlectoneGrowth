@@ -46,6 +46,8 @@ public final class PlayerProfile {
     private volatile LocalPlaytimeSample localPlaytimeSample;
     /** Cached client locale updated on main-thread join/locale-change so async PAPI reads never touch Bukkit Player. */
     private volatile String clientLocale;
+    /** Tracks whether the player has already reached natural max growth so the reached event fires only on transition. */
+    private volatile boolean maxGrowthReached;
 
     public record LocalPlaytimeSample(long seconds, long sampledNanos) {}
 
@@ -173,6 +175,14 @@ public final class PlayerProfile {
 
     public void setClientLocale(String clientLocale) {
         this.clientLocale = clientLocale;
+    }
+
+    public boolean maxGrowthReached() {
+        return maxGrowthReached;
+    }
+
+    public void setMaxGrowthReached(boolean maxGrowthReached) {
+        this.maxGrowthReached = maxGrowthReached;
     }
 
     public void sampleLocalPlaytime(long seconds, long nowNanos) {

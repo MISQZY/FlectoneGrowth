@@ -41,6 +41,8 @@ public final class BukkitPlayerAdapter implements PlatformPlayer {
 
     private final Player player;
 
+    public Player bukkitPlayer() { return player; }
+
     @Override public UUID uuid() { return player.getUniqueId(); }
     @Override public String name() { return player.getName(); }
     @Override public boolean isOnline() { return player.isOnline(); }

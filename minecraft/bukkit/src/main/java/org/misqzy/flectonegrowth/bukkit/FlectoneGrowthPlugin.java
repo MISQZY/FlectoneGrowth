@@ -9,6 +9,7 @@ import org.bukkit.plugin.java.JavaPlugin;
 import org.misqzy.flectonegrowth.common.config.ConfigBundle;
 import org.misqzy.flectonegrowth.common.config.ConfigView;
 import org.misqzy.flectonegrowth.common.di.FlectoneGrowthCore;
+import org.misqzy.flectonegrowth.common.event.GrowthEventListener;
 import org.misqzy.flectonegrowth.common.network.NetworkMessenger;
 import org.misqzy.flectonegrowth.common.platform.PlatformPlayer;
 import org.misqzy.flectonegrowth.common.platform.Scheduler;
@@ -76,6 +77,7 @@ public final class FlectoneGrowthPlugin extends JavaPlugin {
                     + ". Cross-server sync requires a shared MySQL/MariaDB database and FlectoneGrowth installed on Velocity.");
         }
 
+        core.growthEngine().setEventListener(new BukkitGrowthEventBridge());
         Bukkit.getServicesManager().register(FlectoneGrowthAPI.class, new FlectoneGrowthAPIImpl(core), this, ServicePriority.Normal);
 
         updateNotifier = new UpdateNotifier(core, scheduler, getLogger());
@@ -110,6 +112,11 @@ public final class FlectoneGrowthPlugin extends JavaPlugin {
             if (pulseLifecycleListener != null) {
                 pulseLifecycleListener.shutdown();
                 pulseLifecycleListener = null;
+            }
+        });
+        runSafe("clearing growth event listener", () -> {
+            if (core != null && core.growthEngine() != null) {
+                core.growthEngine().setEventListener(GrowthEventListener.NOOP);
             }
         });
         runSafe("unregistering services", () -> Bukkit.getServicesManager().unregisterAll(this));

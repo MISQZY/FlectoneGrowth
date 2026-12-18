@@ -9,6 +9,10 @@ import org.misqzy.flectonegrowth.common.domain.PlayerProfile;
 import org.misqzy.flectonegrowth.common.domain.ProfileCache;
 import org.misqzy.flectonegrowth.common.domain.StoredPlayerData;
 import org.misqzy.flectonegrowth.common.domain.UsernameCache;
+import org.misqzy.flectonegrowth.common.event.GrowthEventListener;
+import org.misqzy.flectonegrowth.common.event.GrowthEventListener.GenderChangeReason;
+import org.misqzy.flectonegrowth.common.event.GrowthEventListener.ScaleChangeReason;
+import org.misqzy.flectonegrowth.common.log.PluginLog;
 import org.misqzy.flectonegrowth.common.network.NetworkMessenger;
 import org.misqzy.flectonegrowth.common.network.SyncMessage;
 import org.misqzy.flectonegrowth.common.platform.Platform;
@@ -64,6 +68,7 @@ public final class GrowthEngine {
     private final Set<UUID> syncRefreshDirty = ConcurrentHashMap.newKeySet();
 
     private volatile EngineState state;
+    private volatile GrowthEventListener eventListener = GrowthEventListener.NOOP;
 
     public GrowthEngine(Platform platform, ProfileCache profiles, UsernameCache usernames, NetworkMessenger messenger,
                          PlayerLookup playerLookup, CoreConfig config, Storage storage, GenderRegistry genderRegistry) {
@@ -85,6 +90,11 @@ public final class GrowthEngine {
 
     public GenderRegistry genderRegistry() {
         return state.genderRegistry();
+    }
+
+    /** Registers a platform event listener (e.g. Bukkit event bridge); {@code null} resets to a no-op listener. */
+    public void setEventListener(GrowthEventListener listener) {
+        this.eventListener = listener != null ? listener : GrowthEventListener.NOOP;
     }
 
     // -----------------------------------------------------------------------
@@ -134,7 +144,7 @@ public final class GrowthEngine {
             if (profile.hasCustomScale()) continue;
             if (isAtMaxGrowth(s, player, profile)) continue;
             if (s.config().pauseWhenBoxedIn() && player.isGrowthBlocked()) continue;
-            applyScaleInternal(s, player, profile, true);
+            applyScaleInternal(s, player, profile, true, ScaleChangeReason.GROWTH_TICK);
         }
     }
 
@@ -174,7 +184,7 @@ public final class GrowthEngine {
             // Transient DB failure during an in-place reload must not wipe a valid online profile.
             if (!isJoin && stored == null && existing != null) {
                 platform.scheduler().runSync(() -> {
-                    if (player.isOnline() && profiles.contains(uuid)) applyScale(player);
+                    if (player.isOnline() && profiles.contains(uuid)) applyScale(player, ScaleChangeReason.RELOAD);
                     if (onLoaded != null) onLoaded.run();
                 });
                 return;
@@ -194,8 +204,13 @@ public final class GrowthEngine {
             // Never persist a newly generated random growth time if the DB read itself failed.
             s.timeAssigner().loadInto(loaded, stored, stored != null);
 
-            if (existing != null && existing.clientLocale() != null) {
-                loaded.setClientLocale(existing.clientLocale());
+            if (existing != null) {
+                if (existing.clientLocale() != null) loaded.setClientLocale(existing.clientLocale());
+                if (!isJoin) {
+                    loaded.setMaxGrowthReached(existing.maxGrowthReached());
+                    Double prevApplied = existing.lastAppliedScale();
+                    if (prevApplied != null) loaded.setLastAppliedScale(prevApplied);
+                }
             }
 
             if (s.config().networkSyncEnabled()) {
@@ -234,7 +249,7 @@ public final class GrowthEngine {
                     loaded.sampleLocalPlaytime(player.playedSeconds(), System.nanoTime());
                 }
                 profiles.put(uuid, loaded);
-                applyScale(player);
+                applyScale(player, isJoin ? ScaleChangeReason.LOAD : ScaleChangeReason.RELOAD);
                 if (onLoaded != null) onLoaded.run();
             });
         });
@@ -452,45 +467,92 @@ public final class GrowthEngine {
     public void reapplyIfLoaded(PlatformPlayer player) {
         if (player == null || !player.isOnline()) return;
         if (!profiles.contains(player.uuid())) return;
-        applyScale(player);
+        applyScale(player, ScaleChangeReason.RESPAWN);
     }
 
     /** Recomputes and applies the effective scale for one loaded online player. Main thread only. */
     public void applyScale(PlatformPlayer player) {
+        applyScale(player, ScaleChangeReason.RELOAD);
+    }
+
+    private void applyScale(PlatformPlayer player, ScaleChangeReason reason) {
         if (player == null || !player.isOnline()) return;
         EngineState s = this.state;
         PlayerProfile profile = profiles.get(player.uuid());
         if (profile == null) return;
-        applyScaleInternal(s, player, profile, false);
+        applyScaleInternal(s, player, profile, false, reason);
     }
 
-    private void applyScaleInternal(EngineState s, PlatformPlayer player, PlayerProfile profile, boolean alreadySampled) {
+    private void applyScaleInternal(EngineState s, PlatformPlayer player, PlayerProfile profile,
+                                    boolean alreadySampled, ScaleChangeReason reason) {
         if (!alreadySampled && !s.config().networkSyncEnabled()) {
             profile.sampleLocalPlaytime(player.playedSeconds(), System.nanoTime());
         }
+
+        Double prevScale = profile.lastAppliedScale();
+        if (prevScale == null) prevScale = player.currentScale();
 
         double min = minScale(s.config());
         double max = maxScaleFor(s, profile.gender());
         Double custom = profile.customScale();
 
+        double computed;
+        boolean nowAtMax = false;
         if (custom != null) {
-            double clamped = Double.isFinite(custom) ? Math.max(min, Math.min(custom, max)) : min;
-            player.applyScale(clamped);
-            profile.setLastAppliedScale(clamped);
-            return;
+            computed = Double.isFinite(custom) ? Math.max(min, Math.min(custom, max)) : min;
+        } else {
+            long target = profile.targetGrowthSeconds();
+            if (target <= 0) {
+                computed = max;
+                nowAtMax = true;
+            } else {
+                double progress = ScaleMath.progress(playedSeconds(s, player, profile), target);
+                computed = ScaleMath.scaleAtProgress(progress, min, max);
+                nowAtMax = progress >= 1.0 && computed >= max - 1e-9;
+            }
         }
 
-        long target = profile.targetGrowthSeconds();
-        if (target <= 0) {
-            player.applyScale(max);
-            profile.setLastAppliedScale(max);
-            return;
-        }
-
-        double progress = ScaleMath.progress(playedSeconds(s, player, profile), target);
-        double computed = ScaleMath.scaleAtProgress(progress, min, max);
         player.applyScale(computed);
         profile.setLastAppliedScale(computed);
+
+        if (prevScale != null && Double.isFinite(prevScale) && Math.abs(computed - prevScale) > 1e-6) {
+            fireScaleChanged(player, prevScale, computed, reason);
+        }
+
+        if (reason == ScaleChangeReason.LOAD) {
+            profile.setMaxGrowthReached(nowAtMax);
+        } else if (nowAtMax) {
+            if (!profile.maxGrowthReached()) {
+                profile.setMaxGrowthReached(true);
+                fireMaxGrowthReached(player, profile.gender(), computed);
+            }
+        } else if (profile.maxGrowthReached()) {
+            profile.setMaxGrowthReached(false);
+        }
+    }
+
+    private void fireScaleChanged(PlatformPlayer player, double previousScale, double newScale, ScaleChangeReason reason) {
+        try {
+            eventListener.onScaleChanged(player, previousScale, newScale, reason);
+        } catch (RuntimeException e) {
+            PluginLog.warn(platform.logger(), "GrowthEventListener.onScaleChanged", e);
+        }
+    }
+
+    private void fireGenderChanged(PlatformPlayer player, Gender previousGender, Gender newGender, GenderChangeReason reason) {
+        try {
+            eventListener.onGenderChanged(player, previousGender, newGender, reason);
+        } catch (RuntimeException e) {
+            PluginLog.warn(platform.logger(), "GrowthEventListener.onGenderChanged", e);
+        }
+    }
+
+    private void fireMaxGrowthReached(PlatformPlayer player, Gender gender, double finalScale) {
+        try {
+            eventListener.onMaxGrowthReached(player, gender, finalScale);
+        } catch (RuntimeException e) {
+            PluginLog.warn(platform.logger(), "GrowthEventListener.onMaxGrowthReached", e);
+        }
     }
 
     /** Re-derives every already-online player's cached state from the reloaded config/storage. */
@@ -535,7 +597,7 @@ public final class GrowthEngine {
                     PlayerProfile live = profiles.get(uuid);
                     if (live != null) {
                         live.setCustomScale(finalScale);
-                        if (player.isOnline()) applyScale(player);
+                        if (player.isOnline()) applyScale(player, ScaleChangeReason.CUSTOM_SET);
                     }
                     messenger.broadcast(SyncMessage.scaleSet(uuid, finalScale, platform.serverId()));
                     if (onSuccess != null) onSuccess.accept(finalScale);
@@ -556,7 +618,7 @@ public final class GrowthEngine {
                     PlayerProfile live = profiles.get(uuid);
                     if (live != null) {
                         live.setCustomScale(null);
-                        if (player.isOnline()) applyScale(player);
+                        if (player.isOnline()) applyScale(player, ScaleChangeReason.CUSTOM_REMOVED);
                     }
                     messenger.broadcast(SyncMessage.scaleRemoved(uuid, platform.serverId()));
                     if (onSuccess != null) onSuccess.run();
@@ -596,9 +658,15 @@ public final class GrowthEngine {
             platform.scheduler().runSync(() -> {
                 PlayerProfile live = profiles.get(uuid);
                 if (live != null) {
+                    Gender previousGender = live.gender();
                     live.setGender(resolved);
                     if (scaleClamped) live.setCustomScale(newMax);
-                    if (player.isOnline()) applyScale(player);
+                    if (player.isOnline()) {
+                        if (!previousGender.equals(resolved)) {
+                            fireGenderChanged(player, previousGender, resolved, GenderChangeReason.COMMAND);
+                        }
+                        applyScale(player, ScaleChangeReason.GENDER_CHANGE);
+                    }
                 }
                 messenger.broadcast(SyncMessage.genderSet(uuid, resolved.key(), platform.serverId()));
                 if (scaleClamped) {
@@ -781,11 +849,17 @@ public final class GrowthEngine {
                 platform.scheduler().runSync(() -> {
                     PlayerProfile profile = profiles.get(uuid);
                     if (profile == null) return;
+                    Gender previousGender = profile.gender();
                     profile.setGender(authoritativeGender);
                     profile.setCustomScale(clampedScale);
 
                     PlatformPlayer online = playerLookup.find(uuid);
-                    if (online != null && online.isOnline()) applyScale(online);
+                    if (online != null && online.isOnline()) {
+                        if (!previousGender.equals(authoritativeGender)) {
+                            fireGenderChanged(online, previousGender, authoritativeGender, GenderChangeReason.NETWORK_SYNC);
+                        }
+                        applyScale(online, ScaleChangeReason.NETWORK_SYNC);
+                    }
                 });
             } finally {
                 if (syncRefreshDirty.remove(uuid) && profiles.contains(uuid)) {
