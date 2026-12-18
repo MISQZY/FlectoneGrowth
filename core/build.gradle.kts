@@ -70,5 +70,43 @@ tasks.test {
     systemProperty("localizations.dir", locDir.absolutePath)
 }
 
+// Separate Testcontainers integration test suite (real MySQL & MariaDB containers).
+// Compiled during normal `build` / `check`, executed explicitly via `:core:integrationTest`
+// (and in CI on ubuntu-latest where Docker is available).
+val integrationTest = sourceSets.create("integrationTest") {
+    compileClasspath += sourceSets["main"].output
+    runtimeClasspath += sourceSets["main"].output
+}
+
+configurations[integrationTest.implementationConfigurationName].extendsFrom(configurations.implementation.get())
+configurations[integrationTest.runtimeOnlyConfigurationName].extendsFrom(configurations.runtimeOnly.get())
+
+dependencies {
+    "integrationTestImplementation"(platform("org.junit:junit-bom:${project.findProperty("junitVersion")}"))
+    "integrationTestImplementation"("org.junit.jupiter:junit-jupiter")
+    "integrationTestRuntimeOnly"("org.junit.platform:junit-platform-launcher")
+    "integrationTestImplementation"(platform("org.testcontainers:testcontainers-bom:${project.findProperty("testcontainersVersion")}"))
+    "integrationTestImplementation"("org.testcontainers:junit-jupiter")
+    "integrationTestImplementation"("org.testcontainers:mysql")
+    "integrationTestImplementation"("org.testcontainers:mariadb")
+    "integrationTestRuntimeOnly"("com.mysql:mysql-connector-j:${project.findProperty("mysqlVersion")}")
+    "integrationTestRuntimeOnly"("org.mariadb.jdbc:mariadb-java-client:${project.findProperty("mariadbVersion")}")
+    "integrationTestRuntimeOnly"("com.h2database:h2:${project.findProperty("h2Version")}")
+    "integrationTestRuntimeOnly"("org.slf4j:slf4j-simple:${project.findProperty("slf4jVersion")}")
+}
+
+val integrationTestTask = tasks.register<Test>("integrationTest") {
+    description = "Runs Testcontainers integration tests against real MySQL and MariaDB instances."
+    group = LifecycleBasePlugin.VERIFICATION_GROUP
+    testClassesDirs = integrationTest.output.classesDirs
+    classpath = integrationTest.runtimeClasspath
+    useJUnitPlatform()
+    shouldRunAfter(tasks.test)
+}
+
+tasks.named("check") {
+    dependsOn(tasks.named(integrationTest.compileJavaTaskName))
+}
+
 // core is a plain library jar consumed by every platform module - it is
 // never shaded/published on its own, so no shadow plugin is applied here.

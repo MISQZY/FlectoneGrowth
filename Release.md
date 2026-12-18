@@ -19,11 +19,13 @@ newest first.
   - Extracted shared `BaseSqlStorage`, `JdbcMetadataUtils` (with LIKE wildcard escaping), and `AtomicFiles`; fixed greedy regex in the `0.2.7` schema migration and H2 standalone PK guards; eliminated InnoDB `AUTO_INCREMENT` burn on repeated username upserts with deadlock retry.
 - **Config, localization, and update checker hardening.**
   - Added bounds/ordering/overflow guards in `CoreConfig`, finite-double validation in `YamlConfigView`, broken-`config.yml` and unchanged-file guards in `ConfigMigrator`, SnakeYAML-based `ServerIdProvisioner`, proper YAML quoting in `YamlNodeOps`, `Messages#resolveLocale`, CR stripping in `PluginLog`, and bounded streaming / total timeout / `-SNAPSHOT` handling in `UpdateChecker`.
-- **Bukkit, API, and Velocity improvements.**
-  - Made `FlectoneGrowthAPI` fully thread-safe via in-memory `snapshotOnline` reads (zero Bukkit/NMS calls) and added locale-aware `getGenderDisplayName(Player, String locale)`.
-  - Improved `PlaceholderAPIHook` (offline `world/stats/<uuid>.json` fallback, cached `PlayerLocaleChangeEvent` locale, `lastAppliedScale`, cache generation invalidation, DB outage backoff), `MigrateCommand` (async `DirectoryStream` scan + `handedOff` guard), `GrowthBlockCache` (2.5s TTL + 0.1-block quantization), `BukkitPlayerAdapter` (cross-world/collision accuracy), `PlayerChangedWorldEvent` handling, `BukkitNetworkMessenger` rate limiting, and Velocity relay fan-out / `ForwardResult` / echo checks.
+- **Bukkit, Folia, API, and Velocity improvements.**
+  - Added full Folia support (`GlobalRegionScheduler` / `EntityScheduler` / `AsyncScheduler`, `folia-supported: true` in `plugin.yml`, per-entity `tickPlayer`, and region-safe playtime migration).
+  - Made `FlectoneGrowthAPI` fully thread-safe via in-memory `snapshotOnline` reads (zero Bukkit/NMS calls), added locale-aware `getGenderDisplayName(Player, String locale)`, and added public Bukkit events (`PlayerScaleChangeEvent`, `PlayerGenderChangeEvent`, `PlayerMaxGrowthReachedEvent`).
+  - Added `/fg migrate storage <from> <to>` to migrate all player profiles (usernames, scales, genders, growth times, and all playtime buckets) cleanly between `YAML`, `H2`, `MYSQL`, and `MARIADB`.
+  - Improved `PlaceholderAPIHook` (offline `world/stats/<uuid>.json` fallback, cached `PlayerLocaleChangeEvent` locale, `lastAppliedScale`, cache generation invalidation, DB outage backoff), `MigrateCommand` (async `DirectoryStream` scan, accurate scanned player count, `handedOff` guard), `GrowthBlockCache` (2.5s TTL + 0.1-block quantization), `BukkitPlayerAdapter` (cross-world/collision accuracy), `PlayerChangedWorldEvent` handling, `BukkitNetworkMessenger` rate limiting, and Velocity relay fan-out / `ForwardResult` / echo checks.
 - **CI/CD & tests.**
-  - Pinned Gradle Wrapper SHA-256 and all GitHub Actions workflows to full commit SHAs, added `.github/dependabot.yml`, hardened `ci.yml` & `release.yml`, and expanded regression test coverage across `core`, `minecraft:bukkit`, and `minecraft:velocity`.
+  - Pinned Gradle Wrapper SHA-256 and all GitHub Actions workflows to full commit SHAs, added `.github/dependabot.yml`, added Testcontainers MySQL 8.4 & MariaDB 11.4 integration tests (`:core:integrationTest` + CI job), hardened `ci.yml` & `release.yml`, and expanded regression test coverage across `core`, `minecraft:bukkit`, and `minecraft:velocity`.
 
 ---
 
