@@ -10,12 +10,16 @@ public final class MariaDbStorage extends AbstractSqlStorage {
         super(logger, settings, pluginVersion);
     }
 
+    public MariaDbStorage(Logger logger, SqlConnectionSettings settings, String pluginVersion,
+                          JdbcDriverProvider driverProvider) {
+        super(logger, settings, pluginVersion, driverProvider);
+    }
+
     @Override
     protected String buildJdbcUrl(SqlConnectionSettings settings) {
         return buildSanitizedJdbcUrl("jdbc:mariadb://", settings, DEFAULT_PARAMS);
     }
 
-    @Override protected String driverClassName() { return "org.mariadb.jdbc.Driver"; }
     @Override protected String storageName() { return "MariaDB"; }
     @Override public StorageType type() { return StorageType.MARIADB; }
 }

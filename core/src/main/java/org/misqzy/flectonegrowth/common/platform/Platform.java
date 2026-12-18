@@ -1,5 +1,7 @@
 package org.misqzy.flectonegrowth.common.platform;
 
+import org.misqzy.flectonegrowth.common.storage.JdbcDriverProvider;
+
 import java.io.File;
 import java.util.logging.Logger;
 
@@ -16,4 +18,9 @@ public interface Platform {
     Logger logger();
 
     Scheduler scheduler();
+
+    /** Supplies SQL JDBC drivers (e.g. lazily downloaded via Libby); defaults to classpath lookup for tests. */
+    default JdbcDriverProvider driverProvider() {
+        return JdbcDriverProvider.CLASSPATH;
+    }
 }

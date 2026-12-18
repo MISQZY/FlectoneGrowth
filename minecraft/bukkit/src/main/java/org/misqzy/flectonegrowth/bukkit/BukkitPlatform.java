@@ -6,6 +6,7 @@ import lombok.experimental.Accessors;
 import org.bukkit.plugin.java.JavaPlugin;
 import org.misqzy.flectonegrowth.common.platform.Platform;
 import org.misqzy.flectonegrowth.common.platform.Scheduler;
+import org.misqzy.flectonegrowth.common.storage.JdbcDriverProvider;
 
 import java.io.File;
 import java.util.logging.Logger;
@@ -19,6 +20,8 @@ public final class BukkitPlatform implements Platform {
     private final Scheduler scheduler;
     @Getter
     private final String serverId;
+    @Getter
+    private final JdbcDriverProvider driverProvider;
 
     @Override
     public String name() {

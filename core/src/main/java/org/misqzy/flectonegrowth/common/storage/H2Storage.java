@@ -11,11 +11,14 @@ import org.misqzy.flectonegrowth.common.storage.migration.SchemaVersionStore;
 import java.io.File;
 import java.sql.Connection;
 import java.sql.DatabaseMetaData;
+import java.sql.Driver;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Objects;
+import java.util.Properties;
 import java.util.UUID;
 import java.util.logging.Logger;
 
@@ -32,22 +35,30 @@ public final class H2Storage implements Storage {
     private final String pluginVersion;
     private final TableNames tables;
     private final String upsertSchemaVersionSql;
+    private final JdbcDriverProvider driverProvider;
     private volatile HikariDataSource dataSource;
 
     public H2Storage(Logger logger, File dataFolder, String pluginVersion, String tablePrefix) {
+        this(logger, dataFolder, pluginVersion, tablePrefix, JdbcDriverProvider.CLASSPATH);
+    }
+
+    public H2Storage(Logger logger, File dataFolder, String pluginVersion, String tablePrefix,
+                     JdbcDriverProvider driverProvider) {
         this.logger = logger;
         this.dataFolder = dataFolder;
         this.pluginVersion = pluginVersion;
         this.tables = new TableNames(tablePrefix);
         this.upsertSchemaVersionSql = "MERGE INTO " + tables.schemaVersion() + " (id, version) KEY(id) VALUES (1, ?)";
+        this.driverProvider = Objects.requireNonNull(driverProvider, "driverProvider");
     }
 
     @Override
     public boolean initialize() {
+        Driver driver;
         try {
-            Class.forName("org.h2.Driver");
-        } catch (ClassNotFoundException e) {
-            logger.severe("H2 driver not found on the classpath.");
+            driver = driverProvider.load(StorageType.H2);
+        } catch (Exception | LinkageError e) {
+            PluginLog.error(logger, "H2 driver loading", e);
             return false;
         }
 
@@ -62,8 +73,7 @@ public final class H2Storage implements Storage {
         String jdbcUrl = "jdbc:h2:file:" + dbPath + ";DB_CLOSE_ON_EXIT=FALSE";
 
         HikariConfig cfg = new HikariConfig();
-        cfg.setJdbcUrl(jdbcUrl);
-        cfg.setDriverClassName("org.h2.Driver");
+        cfg.setDataSource(new DriverBackedDataSource(driver, jdbcUrl, new Properties()));
         cfg.setMaximumPoolSize(5);
         cfg.setMinimumIdle(1);
         cfg.setConnectionTimeout(10_000L);

@@ -10,12 +10,16 @@ public final class MySQLStorage extends AbstractSqlStorage {
         super(logger, settings, pluginVersion);
     }
 
+    public MySQLStorage(Logger logger, SqlConnectionSettings settings, String pluginVersion,
+                        JdbcDriverProvider driverProvider) {
+        super(logger, settings, pluginVersion, driverProvider);
+    }
+
     @Override
     protected String buildJdbcUrl(SqlConnectionSettings settings) {
         return buildSanitizedJdbcUrl("jdbc:mysql://", settings, DEFAULT_PARAMS);
     }
 
-    @Override protected String driverClassName() { return "com.mysql.cj.jdbc.Driver"; }
     @Override protected String storageName() { return "MySQL"; }
     @Override public StorageType type() { return StorageType.MYSQL; }
 }

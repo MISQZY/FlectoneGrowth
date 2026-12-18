@@ -76,13 +76,10 @@ dependencies {
     // HikariCP 6.3.x pulls slf4j-api 2.0.x (ServiceLoader-based SLF4JServiceProvider).
     // Bundle the matching 2.0.x no-op provider and mergeServiceFiles() below so slf4j
     // stays silent and fully private under the relocated package.
+    // SQL JDBC drivers (H2, MySQL, MariaDB) are NOT bundled here: core's LibbyDriverProvider
+    // downloads only the configured backend's driver at runtime into plugins/FlectoneGrowth/libs
+    // and loads it in an IsolatedClassLoader.
     implementation("org.slf4j:slf4j-nop:2.0.17")
-    implementation("com.h2database:h2:${project.findProperty("h2Version")}")
-    implementation("com.mysql:mysql-connector-j:${project.findProperty("mysqlVersion")}") {
-        // Unused X DevAPI protobuf dependency (~1.7 MB).
-        exclude(group = "com.google.protobuf", module = "protobuf-java")
-    }
-    implementation("org.mariadb.jdbc:mariadb-java-client:${project.findProperty("mariadbVersion")}")
 
     testImplementation(platform("org.junit:junit-bom:${project.findProperty("junitVersion")}"))
     testImplementation("org.junit.jupiter:junit-jupiter")
@@ -116,9 +113,7 @@ tasks.named<com.github.jengelman.gradle.plugins.shadow.tasks.ShadowJar>("shadowJ
     relocate("org.yaml.snakeyaml", "org.misqzy.flectonegrowth.bukkit.libs.snakeyaml")
     relocate("org.incendo.cloud", "org.misqzy.flectonegrowth.bukkit.libs.cloud")
     relocate("net.kyori", "org.misqzy.flectonegrowth.bukkit.libs.kyori")
-    relocate("org.h2", "org.misqzy.flectonegrowth.bukkit.libs.h2")
-    relocate("com.mysql", "org.misqzy.flectonegrowth.bukkit.libs.mysql")
-    relocate("org.mariadb", "org.misqzy.flectonegrowth.bukkit.libs.mariadb")
+    relocate("com.alessiodp.libby", "org.misqzy.flectonegrowth.bukkit.libs.libby")
     // Never bundle (or relocate) FlectonePulse's API - the real plugin supplies it.
     exclude("net/flectone/**")
     // Strip JPMS descriptors, maven metadata, and cloud-annotations' javac processor.

@@ -12,11 +12,14 @@ import java.net.URLDecoder;
 import java.nio.charset.StandardCharsets;
 import java.sql.Connection;
 import java.sql.DatabaseMetaData;
+import java.sql.Driver;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Objects;
+import java.util.Properties;
 import java.util.Set;
 import java.util.UUID;
 import java.util.logging.Logger;
@@ -60,18 +63,24 @@ public abstract class AbstractSqlStorage implements Storage {
     private final String pluginVersion;
     private final TableNames tables;
     private final String upsertSchemaVersionSql;
+    private final JdbcDriverProvider driverProvider;
 
     protected AbstractSqlStorage(Logger logger, SqlConnectionSettings settings, String pluginVersion) {
+        this(logger, settings, pluginVersion, JdbcDriverProvider.CLASSPATH);
+    }
+
+    protected AbstractSqlStorage(Logger logger, SqlConnectionSettings settings, String pluginVersion,
+                                 JdbcDriverProvider driverProvider) {
         this.logger = logger;
         this.settings = settings;
         this.pluginVersion = pluginVersion;
         this.tables = new TableNames(settings.tablePrefix());
         this.upsertSchemaVersionSql = "INSERT INTO " + tables.schemaVersion() + " (id, version) VALUES (1, ?) "
                 + "ON DUPLICATE KEY UPDATE version = VALUES(version)";
+        this.driverProvider = Objects.requireNonNull(driverProvider, "driverProvider");
     }
 
     protected abstract String buildJdbcUrl(SqlConnectionSettings settings);
-    protected abstract String driverClassName();
     protected abstract String storageName();
 
     protected static String buildSanitizedJdbcUrl(String schemePrefix, SqlConnectionSettings settings, String defaultParams) {
@@ -130,11 +139,18 @@ public abstract class AbstractSqlStorage implements Storage {
     @Override
     public boolean initialize() {
         try {
+            Driver driver = driverProvider.load(type());
+            String jdbcUrl = buildJdbcUrl(settings);
+            Properties props = new Properties();
+            if (settings.username() != null) props.setProperty("user", settings.username());
+            if (settings.password() != null) props.setProperty("password", settings.password());
+            props.setProperty("cachePrepStmts", "true");
+            props.setProperty("prepStmtCacheSize", "250");
+            props.setProperty("prepStmtCacheSqlLimit", "2048");
+            props.setProperty("useServerPrepStmts", "true");
+
             HikariConfig cfg = new HikariConfig();
-            cfg.setJdbcUrl(buildJdbcUrl(settings));
-            cfg.setUsername(settings.username());
-            cfg.setPassword(settings.password());
-            cfg.setDriverClassName(driverClassName());
+            cfg.setDataSource(new DriverBackedDataSource(driver, jdbcUrl, props));
             int maxPool = Math.max(1, settings.maxPoolSize());
             int minIdle = Math.max(0, Math.min(settings.minIdle(), maxPool));
             cfg.setMaximumPoolSize(maxPool);
@@ -145,10 +161,6 @@ public abstract class AbstractSqlStorage implements Storage {
             cfg.setMaxLifetime(maxLifetime > 0L ? Math.max(30_000L, maxLifetime) : 0L);
             cfg.setLeakDetectionThreshold(60_000);
             cfg.setPoolName("FlectoneGrowth-" + storageName());
-            cfg.addDataSourceProperty("cachePrepStmts", "true");
-            cfg.addDataSourceProperty("prepStmtCacheSize", "250");
-            cfg.addDataSourceProperty("prepStmtCacheSqlLimit", "2048");
-            cfg.addDataSourceProperty("useServerPrepStmts", "true");
 
             dataSource = new HikariDataSource(cfg);
             runLockedInitialization();
@@ -157,7 +169,7 @@ public abstract class AbstractSqlStorage implements Storage {
                 return false;
             }
             return true;
-        } catch (Exception e) {
+        } catch (Exception | LinkageError e) {
             closeAndClear();
             PluginLog.error(logger, storageName() + " initialisation", e);
             return false;

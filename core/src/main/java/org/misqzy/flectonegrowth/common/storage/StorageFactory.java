@@ -11,15 +11,24 @@ public final class StorageFactory {
     private StorageFactory() {}
 
     public static Storage create(Logger logger, File dataFolder, CoreConfig config) {
-        return create(logger, dataFolder, config, BuildVersion.VERSION);
+        return create(logger, dataFolder, config, BuildVersion.VERSION, JdbcDriverProvider.CLASSPATH);
+    }
+
+    public static Storage create(Logger logger, File dataFolder, CoreConfig config, JdbcDriverProvider driverProvider) {
+        return create(logger, dataFolder, config, BuildVersion.VERSION, driverProvider);
     }
 
     public static Storage create(Logger logger, File dataFolder, CoreConfig config, String pluginVersion) {
+        return create(logger, dataFolder, config, pluginVersion, JdbcDriverProvider.CLASSPATH);
+    }
+
+    public static Storage create(Logger logger, File dataFolder, CoreConfig config, String pluginVersion,
+                                 JdbcDriverProvider driverProvider) {
         return switch (config.storageType()) {
             case YAML -> new YamlStorage(logger, dataFolder);
-            case H2 -> new H2Storage(logger, dataFolder, pluginVersion, config.dbTablePrefix());
-            case MYSQL -> new MySQLStorage(logger, connectionSettings(config), pluginVersion);
-            case MARIADB -> new MariaDbStorage(logger, connectionSettings(config), pluginVersion);
+            case H2 -> new H2Storage(logger, dataFolder, pluginVersion, config.dbTablePrefix(), driverProvider);
+            case MYSQL -> new MySQLStorage(logger, connectionSettings(config), pluginVersion, driverProvider);
+            case MARIADB -> new MariaDbStorage(logger, connectionSettings(config), pluginVersion, driverProvider);
         };
     }
 

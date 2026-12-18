@@ -13,6 +13,7 @@ import org.misqzy.flectonegrowth.common.network.NetworkMessenger;
 import org.misqzy.flectonegrowth.common.platform.PlatformPlayer;
 import org.misqzy.flectonegrowth.common.platform.Scheduler;
 import org.misqzy.flectonegrowth.common.service.GrowthEngine;
+import org.misqzy.flectonegrowth.common.storage.LibbyDriverProvider;
 import org.misqzy.flectonegrowth.bukkit.api.FlectoneGrowthAPI;
 import org.misqzy.flectonegrowth.bukkit.api.FlectoneGrowthAPIImpl;
 import org.misqzy.flectonegrowth.bukkit.command.CommandRegistry;
@@ -48,6 +49,7 @@ public final class FlectoneGrowthPlugin extends JavaPlugin {
     private PlaceholderBridge placeholderBridge;
     private FlectonePulseLifecycleListener pulseLifecycleListener;
     private UpdateNotifier updateNotifier;
+    private LibbyDriverProvider driverProvider;
     private String serverId;
 
     /**
@@ -126,6 +128,12 @@ public final class FlectoneGrowthPlugin extends JavaPlugin {
         });
         runSafe("shutting down core", () -> {
             if (core != null) core.shutdown();
+        });
+        runSafe("closing JDBC driver loader", () -> {
+            if (driverProvider != null) {
+                driverProvider.close();
+                driverProvider = null;
+            }
         });
     }
 
@@ -233,7 +241,8 @@ public final class FlectoneGrowthPlugin extends JavaPlugin {
         String serverId = resolveServerId(mainConfig, integrationsConfig);
         this.serverId = serverId;
 
-        BukkitPlatform platform = new BukkitPlatform(this, scheduler, serverId);
+        driverProvider = new LibbyDriverProvider(getDataFolder().toPath(), getLogger());
+        BukkitPlatform platform = new BukkitPlatform(this, scheduler, serverId, driverProvider);
 
         FlectonePulseHealthCheck.logSummary(this, integrationsConfig, serverId);
         // Permanent - FlectonePulse drops its own non-permanent listeners on every

@@ -75,7 +75,7 @@ public final class FlectoneGrowthCore {
         GenderRegistry initialGenderRegistry = new GenderRegistry(resources.genderConfig(), initialConfig.maxScale());
         Messages initialMessages = new Messages(resources.messagesByLocale(), initialConfig.locale(),
                 initialConfig.primaryColor(), initialConfig.secondaryColor(), resources.fcolors());
-        Storage initialStorage = initStorage(platform.logger(), platform.dataFolder(), initialConfig);
+        Storage initialStorage = initStorage(platform, initialConfig);
         this.state = new CoreState(initialConfig, initialIntegrations, initialStorage, initialGenderRegistry, initialMessages);
 
         this.growthEngine = new GrowthEngine(
@@ -91,16 +91,18 @@ public final class FlectoneGrowthCore {
     }
 
     /** Falls back to YAML storage if the configured backend fails to initialise (e.g. bad DB credentials or invalid table-prefix). */
-    private static Storage initStorage(Logger logger, java.io.File dataFolder, CoreConfig config) {
+    private static Storage initStorage(Platform platform, CoreConfig config) {
+        Logger logger = platform.logger();
+        java.io.File dataFolder = platform.dataFolder();
         try {
-            Storage primary = StorageFactory.create(logger, dataFolder, config);
+            Storage primary = StorageFactory.create(logger, dataFolder, config, platform.driverProvider());
             if (primary.initialize()) {
                 if (!primary.testConnection()) {
                     logger.fine("Storage connection test failed after initialisation.");
                 }
                 return primary;
             }
-        } catch (RuntimeException e) {
+        } catch (RuntimeException | LinkageError e) {
             logger.severe("Failed to construct " + config.storageType() + " storage: " + e.getMessage());
         }
 
@@ -134,7 +136,7 @@ public final class FlectoneGrowthCore {
             Storage newStorage = oldStorage;
             boolean storageChanged = storageChanged(oldConfig, oldStorage, newConfig);
             if (storageChanged) {
-                newStorage = initStorage(platform.logger(), platform.dataFolder(), newConfig);
+                newStorage = initStorage(platform, newConfig);
             }
 
             try {
