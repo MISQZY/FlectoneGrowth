@@ -67,9 +67,6 @@ public final class MigrateCommand {
             }
 
             File statsDir = primaryStatsDir();
-            FlectoneGrowthMessages.send(core, sender, "admin.migrate-playtime-started",
-                    Map.of("count", String.valueOf(onlineSeconds.size())));
-
             if (!plugin.isEnabled()) return;
 
             core.scheduler().runAsync(() -> {
@@ -108,6 +105,14 @@ public final class MigrateCommand {
                             PluginLog.warn(plugin.getLogger(), "Scanning world stats directory", e);
                         }
                     }
+
+                    int totalKnown = secondsByUuid.size() + skipped;
+                    core.scheduler().runSync(() -> {
+                        if (!(sender instanceof Player p) || p.isOnline()) {
+                            FlectoneGrowthMessages.send(core, sender, "admin.migrate-playtime-started",
+                                    Map.of("count", String.valueOf(totalKnown)));
+                        }
+                    });
 
                     GrowthEngine engine = core.growthEngine();
                     int migrated = engine.mergePlaytimeBatch(secondsByUuid, namesByUuid);
