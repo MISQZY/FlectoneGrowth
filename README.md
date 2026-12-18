@@ -9,7 +9,7 @@ client-side mod.
 ## Requirements
 
 - **Java:** 21 or newer
-- **Server:** Minecraft 1.20.5+ (Spigot, CraftBukkit, Paper, Purpur, or other Bukkit-API forks; Folia is not supported)
+- **Server:** Minecraft 1.20.5+ (Spigot, CraftBukkit, Paper, Purpur, Folia, or other Bukkit-API forks)
 - **Proxy (optional):** Velocity 3.4+ / 4.x (for live cross-server sync)
 
 ## Features

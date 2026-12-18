@@ -1,11 +1,11 @@
-# FlectoneGrowth — Release Notes (v0.1.1 → v0.6.2)
+# FlectoneGrowth — Release Notes (v0.1.1 → v0.7.0)
 
 A summary of everything new for players and server owners since v0.1.1,
 newest first.
 
 ---
 
-## v0.6.2
+## v0.7.0
 
 - **Runtime JDBC driver loading via Flectone Libby (~2.9 MB universal JAR).**
   - Switched H2, MySQL Connector/J, and MariaDB Client drivers to lazy, SHA-256-verified runtime downloading into `plugins/FlectoneGrowth/libs/` inside isolated classloaders (`IsolatedClassLoader` + `DriverBackedDataSource`), cutting the Bukkit plugin JAR from ~8.8 MB down to ~2.9 MB.
