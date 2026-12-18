@@ -49,5 +49,19 @@ class SqlSecurityTest {
                 "jdbc:mariadb://", settings("localhost", 3306, "growth", "serverSslCert=/etc/passwd"), "sslMode=disable"));
         assertThrows(IllegalArgumentException.class, () -> AbstractSqlStorage.buildSanitizedJdbcUrl(
                 "jdbc:mariadb://", settings("localhost", 3306, "growth", "keyStore=/tmp/x&user=root"), "sslMode=disable"));
+
+        // Unknown / undocumented parameters are also rejected by the strict allowlist
+        assertThrows(IllegalArgumentException.class, () -> AbstractSqlStorage.buildSanitizedJdbcUrl(
+                "jdbc:mysql://", settings("localhost", 3306, "growth", "useConfigs=maxPerformance"), "sslMode=PREFERRED"));
+        assertThrows(IllegalArgumentException.class, () -> AbstractSqlStorage.buildSanitizedJdbcUrl(
+                "jdbc:mysql://", settings("localhost", 3306, "growth", "customUnknownFlag=1"), "sslMode=PREFERRED"));
+
+        // Safe TLS, timeout, and batching params pass allowlist
+        String rich = AbstractSqlStorage.buildSanitizedJdbcUrl(
+                "jdbc:mariadb://",
+                settings("db.example.com", 3306, "growth",
+                        "sslMode=verify-full&timezone=UTC&connectTimeout=5000&socketTimeout=15000&rewriteBatchedStatements=true"),
+                "sslMode=disable&timezone=UTC");
+        assertTrue(rich.contains("rewriteBatchedStatements=true"));
     }
 }

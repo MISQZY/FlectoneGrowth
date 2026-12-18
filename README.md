@@ -79,8 +79,8 @@ client-side mod.
   override the JDBC URL's query string (e.g.
   `sslMode=REQUIRED&characterEncoding=utf8` for MySQL or
   `sslMode=verify-full&timezone=UTC` for MariaDB) instead of using the
-  built-in defaults. Dangerous JDBC parameters (such as `autoDeserialize`,
-  `allowLoadLocalInfile`, `allowLocalInfile`, `initSQL`, etc.) are rejected.
+  built-in defaults. Only a strict allowlist of safe TLS, encoding, timezone,
+  timeout, and statement/batching parameters is accepted.
 - **Automatic fallback.** If the configured backend fails to initialize on
   startup, FlectoneGrowth falls back to YAML storage and logs a warning
   instead of leaving the plugin half-broken.

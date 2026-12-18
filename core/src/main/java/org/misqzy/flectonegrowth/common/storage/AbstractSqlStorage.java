@@ -30,49 +30,51 @@ public abstract class AbstractSqlStorage extends BaseSqlStorage {
 
     private static final Pattern SAFE_HOST_PATTERN = Pattern.compile(
             "^(?:[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?(?:\\.[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?)*|\\[[0-9A-Fa-f:.]+\\])$");
-    private static final Set<String> BLOCKED_JDBC_PARAMS = Set.of(
-            // MySQL Connector/J deserialization, file-read, classloading, and interceptor hooks
-            "autodeserialize",
-            "queryinterceptors",
-            "statementinterceptors",
-            "allowloadlocalinfile",
-            "allowlocalinfile",
-            "allowloadlocalinfileinpath",
-            "allowurlinlocalinfile",
-            "allowmultiqueries",
-            "initsql",
-            "detectcustomcollations",
-            "socketfactory",
-            "exceptioninterceptors",
-            "connectionlifecycleinterceptors",
-            "logger",
-            "authenticationplugins",
-            "defaultauthenticationplugin",
-            "authenticationfidocallbackhandler",
-            "authenticationwebauthncallbackhandler",
-            "propertiestransform",
-            "connectionpropertiestransform",
-            "profilereventhandler",
-            "loadbalanceexceptionchecker",
-            "ha.loadbalancestrategy",
-            "parseinfocachefactory",
-            "serverconfigcachefactory",
-            "sessionvariables",
-            "clientcertificatekeystoreurl",
-            "trustcertificatekeystoreurl",
-            "loadbalanceconnectiongroup",
-            "replicationconnectiongroup",
-            // MariaDB Connector/J local file-read, keystore, socket, and SPI hooks
-            "keystore",
-            "truststore",
-            "serversslcert",
-            "localsocket",
-            "pipe",
-            "credentialtype",
-            "restrictedauth",
-            // Prevent URL params from overriding configured DB credentials
-            "user",
-            "password"
+    /**
+     * Strict allowlist of safe MySQL / MariaDB Connector/J query parameters.
+     * Deliberately excludes every parameter that loads classes/SPIs, opens local
+     * files/keystores/sockets, enables deserialization or multi-queries, executes
+     * arbitrary session SQL, or overrides configured DB credentials.
+     */
+    private static final Set<String> ALLOWED_JDBC_PARAMS = Set.of(
+            // TLS / SSL negotiation (no local file/keystore paths)
+            "usessl",
+            "sslmode",
+            "requiressl",
+            "verifyservercertificate",
+            "allowpublickeyretrieval",
+            "enabledtlsprotocols",
+            "tlsversions",
+            "enabledtlsciphersuites",
+            // Encoding & timezone
+            "characterencoding",
+            "useunicode",
+            "connectioncollation",
+            "servertimezone",
+            "timezone",
+            "forceconnectiontimezonetosession",
+            // Timeouts & TCP tuning
+            "connecttimeout",
+            "sockettimeout",
+            "tcpkeepalive",
+            "tcpnodelay",
+            "usecompression",
+            // Prepared statements, batching, and safe type mapping
+            "rewritebatchedstatements",
+            "cacheprepstmts",
+            "prepstmtcachesize",
+            "prepstmtcachesqllimit",
+            "useserverprepstmts",
+            "uselocalsessionstate",
+            "cacheresultsetmetadata",
+            "cacheserverconfiguration",
+            "elidesetautocommits",
+            "maintaintimestats",
+            "usebulkstmts",
+            "autoreconnect",
+            "zerodatetimebehavior",
+            "tinyint1isbit",
+            "transformedbitisboolean"
     );
 
     private final SqlConnectionSettings settings;
@@ -107,18 +109,21 @@ public abstract class AbstractSqlStorage extends BaseSqlStorage {
         }
         String rawParams = settings.params() == null ? "" : settings.params().trim();
         while (rawParams.startsWith("?")) rawParams = rawParams.substring(1);
-        String params = rawParams.isEmpty() ? defaultParams : validateParams(rawParams);
+        String params = validateParams(rawParams.isEmpty() ? defaultParams : rawParams);
         return schemePrefix + host + ":" + port + "/" + database + "?" + params;
     }
 
     private static String validateParams(String params) {
-        if (containsAny(params, '\r', '\n', '#')) {
+        if (containsAny(params, '\r', '\n', '#', ';')) {
             throw new IllegalArgumentException("Disallowed control character in storage.database.params");
         }
         for (String pair : params.split("&")) {
             if (pair.isEmpty()) continue;
             int eq = pair.indexOf('=');
             String rawKey = (eq < 0 ? pair : pair.substring(0, eq)).trim();
+            if (rawKey.isEmpty()) {
+                throw new IllegalArgumentException("Empty JDBC parameter key in storage.database.params");
+            }
             if (rawKey.indexOf('%') >= 0) {
                 throw new IllegalArgumentException("Percent-encoded JDBC parameter keys are disallowed: '" + rawKey + "'");
             }
@@ -128,8 +133,8 @@ public abstract class AbstractSqlStorage extends BaseSqlStorage {
             } catch (IllegalArgumentException e) {
                 throw new IllegalArgumentException("Malformed JDBC parameter key: '" + rawKey + "'", e);
             }
-            if (BLOCKED_JDBC_PARAMS.contains(decodedKey)) {
-                throw new IllegalArgumentException("Disallowed JDBC parameter in storage.database.params: '" + decodedKey + "'");
+            if (!ALLOWED_JDBC_PARAMS.contains(decodedKey)) {
+                throw new IllegalArgumentException("Disallowed or unknown JDBC parameter in storage.database.params: '" + decodedKey + "'");
             }
         }
         return params;
