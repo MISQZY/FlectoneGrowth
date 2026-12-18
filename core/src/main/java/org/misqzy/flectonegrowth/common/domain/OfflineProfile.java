@@ -8,7 +8,11 @@ package org.misqzy.flectonegrowth.common.domain;
  * it's built fresh from {@code Storage} for one read and then discarded.
  * See {@code GrowthEngine#loadOffline}.
  */
-public record OfflineProfile(Gender gender, Double customScale, long targetGrowthSeconds, long playedSeconds) {
+public record OfflineProfile(Gender gender, Double customScale, long targetGrowthSeconds, long playedSeconds, Double appliedScale) {
+
+    public OfflineProfile(Gender gender, Double customScale, long targetGrowthSeconds, long playedSeconds) {
+        this(gender, customScale, targetGrowthSeconds, playedSeconds, null);
+    }
 
     public boolean hasCustomScale() {
         return customScale != null;

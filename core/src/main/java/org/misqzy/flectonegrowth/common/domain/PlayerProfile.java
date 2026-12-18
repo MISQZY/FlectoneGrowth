@@ -27,7 +27,7 @@ public final class PlayerProfile {
     @Getter
     @Accessors(fluent = true)
     private final UUID uuid;
-    private final AtomicReference<Double> customScale = new AtomicReference<>(null);
+    private volatile Double customScale;
     @Getter
     @Accessors(fluent = true)
     private volatile Gender gender;
@@ -36,14 +36,16 @@ public final class PlayerProfile {
     @Accessors(fluent = true)
     private volatile long targetGrowthSeconds = -1;
 
-    /** Immutable persisted playtime snapshot (replaces four independent volatile fields to avoid torn reads). */
-    private volatile PlayTime playTime;
-    /** Monotonic {@link System#nanoTime()} start of the active counted session on this server, or {@code -1} if none. */
-    private volatile long sessionStartNanos = -1L;
-    /** Last scale applied on the main thread, so async readers (e.g. PlaceholderAPI) never call Bukkit/NMS off-thread. */
-    private volatile Double lastAppliedScale;
+    /** Immutable persisted playtime snapshot updated atomically via CAS to avoid lost/torn updates. */
+    private final AtomicReference<PlayTime> playTime = new AtomicReference<>();
+    /** Monotonic {@link System#nanoTime()} start of the active counted session on this server, or {@code null} if none. */
+    private volatile Long sessionStartNanos;
+    /** Last scale applied on the main thread ({@code Double.NaN} = unset), avoiding boxing on every tick. */
+    private volatile double lastAppliedScale = Double.NaN;
     /** Last local statistic playtime sampled on the main thread when network sync is off. */
     private volatile LocalPlaytimeSample localPlaytimeSample;
+    /** Cached client locale updated on main-thread join/locale-change so async PAPI reads never touch Bukkit Player. */
+    private volatile String clientLocale;
 
     public record LocalPlaytimeSample(long seconds, long sampledNanos) {}
 
@@ -53,15 +55,15 @@ public final class PlayerProfile {
     }
 
     public Double customScale() {
-        return customScale.get();
+        return customScale;
     }
 
     public void setCustomScale(Double scale) {
-        customScale.set(scale);
+        this.customScale = scale;
     }
 
     public boolean hasCustomScale() {
-        return customScale.get() != null;
+        return customScale != null;
     }
 
     public void setGender(Gender gender) {
@@ -73,37 +75,37 @@ public final class PlayerProfile {
     }
 
     public PlayTime playTime() {
-        return playTime;
+        return playTime.get();
     }
 
     public long totalPlayedSeconds() {
-        PlayTime pt = playTime;
+        PlayTime pt = playTime.get();
         return pt != null ? pt.total() : 0L;
     }
 
     public long lastCheckpointSeconds() {
-        PlayTime pt = playTime;
+        PlayTime pt = playTime.get();
         return pt != null ? pt.last() : -1L;
     }
 
     public long firstJoinSeconds() {
-        PlayTime pt = playTime;
+        PlayTime pt = playTime.get();
         return pt != null ? pt.first() : -1L;
     }
 
     public int sessions() {
-        PlayTime pt = playTime;
+        PlayTime pt = playTime.get();
         return pt != null ? pt.sessions() : 0;
     }
 
     /** Hydrates the playtime snapshot atomically from a loaded/upserted {@link PlayTime} row. */
     public void setPlayTime(PlayTime playTime) {
-        this.playTime = playTime;
+        this.playTime.set(playTime);
     }
 
     /** Hydrates the playtime snapshot atomically from individual fields. */
     public void setPlayTime(long total, long last, long first, int sessions) {
-        this.playTime = new PlayTime(first, last, total, sessions);
+        this.playTime.set(new PlayTime(first, last, total, sessions));
     }
 
     /** Marks the start of an active counted session using a monotonic {@link System#nanoTime()} timestamp. */
@@ -111,19 +113,24 @@ public final class PlayerProfile {
         this.sessionStartNanos = startNanos;
     }
 
+    /** Returns the raw {@link System#nanoTime()} start of the active session, or {@code null} if none. */
+    public Long sessionStartNanos() {
+        return sessionStartNanos;
+    }
+
     /** Clears the active session (e.g. when this server is excluded from playtime counting). */
     public void clearSession() {
-        this.sessionStartNanos = -1L;
+        this.sessionStartNanos = null;
     }
 
     public boolean hasActiveSession() {
-        return sessionStartNanos >= 0L;
+        return sessionStartNanos != null;
     }
 
-    /** Whole seconds elapsed in the current active session, immune to wall-clock / NTP jumps. */
+    /** Whole seconds elapsed in the current active session, immune to wall-clock / NTP jumps and negative nanoTime origins. */
     public long sessionElapsedSeconds(long nowNanos) {
-        long start = sessionStartNanos;
-        if (start < 0L) return 0L;
+        Long start = sessionStartNanos;
+        if (start == null) return 0L;
         long elapsedNanos = nowNanos - start;
         return elapsedNanos > 0L ? elapsedNanos / 1_000_000_000L : 0L;
     }
@@ -131,18 +138,27 @@ public final class PlayerProfile {
     /** Atomically advances the persisted baseline after a checkpoint or batch playtime addition. */
     public void addPersistedPlayTime(long deltaSeconds) {
         if (deltaSeconds <= 0L) return;
-        PlayTime current = playTime;
-        if (current != null) {
-            playTime = new PlayTime(current.first(), current.last(), current.total() + deltaSeconds, current.sessions());
-        }
+        long nowEpoch = java.time.Instant.now().getEpochSecond();
+        playTime.updateAndGet(current -> current != null
+                ? new PlayTime(current.first(), Math.max(current.last(), nowEpoch), current.total() + deltaSeconds, current.sessions())
+                : new PlayTime(nowEpoch, nowEpoch, deltaSeconds, 0));
     }
 
     public Double lastAppliedScale() {
-        return lastAppliedScale;
+        double v = lastAppliedScale;
+        return Double.isFinite(v) ? v : null;
     }
 
     public void setLastAppliedScale(double scale) {
         this.lastAppliedScale = scale;
+    }
+
+    public String clientLocale() {
+        return clientLocale;
+    }
+
+    public void setClientLocale(String clientLocale) {
+        this.clientLocale = clientLocale;
     }
 
     public void sampleLocalPlaytime(long seconds, long nowNanos) {

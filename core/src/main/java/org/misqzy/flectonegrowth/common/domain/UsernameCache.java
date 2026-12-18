@@ -1,9 +1,9 @@
 package org.misqzy.flectonegrowth.common.domain;
 
+import java.util.HashMap;
 import java.util.Locale;
 import java.util.Map;
 import java.util.UUID;
-import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.locks.ReadWriteLock;
 import java.util.concurrent.locks.ReentrantReadWriteLock;
 
@@ -20,8 +20,8 @@ public final class UsernameCache {
     private static final int MAX_ENTRIES = 10_000;
 
     private final ReadWriteLock lock = new ReentrantReadWriteLock();
-    private final Map<UUID, String> byUuid = new ConcurrentHashMap<>();
-    private final Map<String, UUID> byLowerName = new ConcurrentHashMap<>();
+    private final Map<UUID, String> byUuid = new HashMap<>();
+    private final Map<String, UUID> byLowerName = new HashMap<>();
 
     public void put(UUID uuid, String username) {
         if (uuid == null || username == null || username.isEmpty()) return;
@@ -31,11 +31,15 @@ public final class UsernameCache {
                 byUuid.clear();
                 byLowerName.clear();
             }
+            String lower = username.toLowerCase(Locale.ROOT);
             String previous = byUuid.put(uuid, username);
             if (previous != null && !previous.equalsIgnoreCase(username)) {
                 byLowerName.remove(previous.toLowerCase(Locale.ROOT), uuid);
             }
-            byLowerName.put(username.toLowerCase(Locale.ROOT), uuid);
+            UUID oldOwner = byLowerName.put(lower, uuid);
+            if (oldOwner != null && !oldOwner.equals(uuid)) {
+                byUuid.remove(oldOwner);
+            }
         } finally {
             lock.writeLock().unlock();
         }

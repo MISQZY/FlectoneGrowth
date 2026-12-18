@@ -16,13 +16,18 @@ import org.misqzy.flectonegrowth.common.platform.PlatformPlayer;
 import org.misqzy.flectonegrowth.common.platform.PlayerLookup;
 import org.misqzy.flectonegrowth.common.storage.Storage;
 
+import java.time.Duration;
 import java.time.Instant;
 import java.util.List;
 import java.util.Map;
 import java.util.OptionalDouble;
+import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 import java.util.function.DoubleConsumer;
 
 /**
@@ -54,6 +59,9 @@ public final class GrowthEngine {
     private final PlayerLookup playerLookup;
     /** Serializes async storage operations per player UUID so concurrent writes/loads never reorder. */
     private final Map<UUID, CompletableFuture<Void>> playerQueues = new ConcurrentHashMap<>();
+    /** Coalesces bursty/duplicate incoming sync refreshes per player UUID without dropping trailing updates. */
+    private final Set<UUID> syncRefreshInFlight = ConcurrentHashMap.newKeySet();
+    private final Set<UUID> syncRefreshDirty = ConcurrentHashMap.newKeySet();
 
     private volatile EngineState state;
 
@@ -111,18 +119,22 @@ public final class GrowthEngine {
     /** Called once per tick (main thread) with the currently online players. */
     public void tick(List<PlatformPlayer> onlinePlayers) {
         EngineState s = this.state;
+        // On hub/lobby servers excluded from synced playtime counting, playtime never advances here.
+        if (s.config().networkSyncEnabled() && !s.config().networkIncludeServer()) return;
+
+        long nowNanos = System.nanoTime();
         for (PlatformPlayer player : onlinePlayers) {
             PlayerProfile profile = profiles.get(player.uuid());
             if (profile == null) continue;
             if (!s.config().networkSyncEnabled()) {
-                profile.sampleLocalPlaytime(player.playedSeconds(), System.nanoTime());
+                profile.sampleLocalPlaytime(player.playedSeconds(), nowNanos);
             }
             // Custom-scale players have a fixed height that does not change over time;
             // skip both the block collision scan and redundant attribute updates.
             if (profile.hasCustomScale()) continue;
-            if (isAtMaxGrowth(player)) continue;
+            if (isAtMaxGrowth(s, player, profile)) continue;
             if (s.config().pauseWhenBoxedIn() && player.isGrowthBlocked()) continue;
-            applyScale(player);
+            applyScaleInternal(s, player, profile, true);
         }
     }
 
@@ -156,12 +168,21 @@ public final class GrowthEngine {
             }
 
             PlayerProfile existing = profiles.get(uuid);
-            // Build/hydrate a local profile first and publish into ProfileCache only on the main
-            // thread after storage read finishes, so tick() and commands never observe a half-loaded profile.
-            PlayerProfile loaded = new PlayerProfile(uuid, s.genderRegistry().getDefault());
             String server = serverKey(s.config());
 
             StoredPlayerData stored = s.storage().loadStoredData(uuid, server);
+            // Transient DB failure during an in-place reload must not wipe a valid online profile.
+            if (!isJoin && stored == null && existing != null) {
+                platform.scheduler().runSync(() -> {
+                    if (player.isOnline() && profiles.contains(uuid)) applyScale(player);
+                    if (onLoaded != null) onLoaded.run();
+                });
+                return;
+            }
+
+            // Build/hydrate a local profile first and publish into ProfileCache only on the main
+            // thread after storage read finishes, so tick() and commands never observe a half-loaded profile.
+            PlayerProfile loaded = new PlayerProfile(uuid, s.genderRegistry().getDefault());
             StoredPlayerData data = stored != null ? stored : StoredPlayerData.EMPTY;
 
             loaded.setCustomScale(data.customScale());
@@ -173,17 +194,20 @@ public final class GrowthEngine {
             // Never persist a newly generated random growth time if the DB read itself failed.
             s.timeAssigner().loadInto(loaded, stored, stored != null);
 
+            if (existing != null && existing.clientLocale() != null) {
+                loaded.setClientLocale(existing.clientLocale());
+            }
+
             if (s.config().networkSyncEnabled()) {
                 PlayTime pt = data.playTime();
                 if (s.config().networkIncludeServer()) {
-                    boolean alreadyCounting = !isJoin && existing != null && existing.hasActiveSession();
-                    if (alreadyCounting) {
-                        // Preserve the active reload session's elapsed time without bumping sessions again.
+                    Long existingStart = (!isJoin && existing != null) ? existing.sessionStartNanos() : null;
+                    if (existingStart != null) {
+                        // Preserve the active reload session's exact start without bumping sessions again.
                         if (pt != null) loaded.setPlayTime(pt);
                         else if (existing.playTime() != null) loaded.setPlayTime(existing.playTime());
-                        long elapsed = existing.sessionElapsedSeconds(System.nanoTime());
-                        loaded.startSession(System.nanoTime() - elapsed * 1_000_000_000L);
-                    } else if (isJoin || existing == null || !existing.hasActiveSession()) {
+                        loaded.startSession(existingStart);
+                    } else {
                         long now = Instant.now().getEpochSecond();
                         if (s.playTimeTracker().recordJoin(uuid, server, now)) {
                             pt = pt == null ? new PlayTime(now, now, 0L, 1)
@@ -202,6 +226,10 @@ public final class GrowthEngine {
 
             platform.scheduler().runSync(() -> {
                 if (!player.isOnline()) return;
+                String locale = player.locale();
+                if (locale != null && !locale.isBlank()) {
+                    loaded.setClientLocale(locale);
+                }
                 if (!s.config().networkSyncEnabled()) {
                     loaded.sampleLocalPlaytime(player.playedSeconds(), System.nanoTime());
                 }
@@ -212,11 +240,28 @@ public final class GrowthEngine {
         });
     }
 
+    /** Updates the cached client locale for an already-loaded player (main thread). */
+    public void updateClientLocale(UUID uuid, String locale) {
+        if (uuid == null || locale == null || locale.isBlank()) return;
+        PlayerProfile profile = profiles.get(uuid);
+        if (profile != null) profile.setClientLocale(locale);
+    }
+
+    /** Thread-safe read of the last observed client locale for an online player, or {@code null}. */
+    public String clientLocaleOf(UUID uuid) {
+        if (uuid == null) return null;
+        PlayerProfile profile = profiles.get(uuid);
+        return profile != null ? profile.clientLocale() : null;
+    }
+
     /**
      * Checkpoints the player's elapsed session playtime, then evicts their cached profile.
      */
     public void unloadPlayer(UUID uuid) {
+        if (uuid == null) return;
         EngineState s = this.state;
+        syncRefreshInFlight.remove(uuid);
+        syncRefreshDirty.remove(uuid);
         PlayerProfile profile = profiles.remove(uuid);
         if (!s.config().networkSyncEnabled() || !s.config().networkIncludeServer()) return;
         if (profile == null || !profile.hasActiveSession()) return;
@@ -230,6 +275,30 @@ public final class GrowthEngine {
     }
 
     /**
+     * Synchronously checkpoints every active online session into the current
+     * {@code (storage, serverKey)} and clears their active session markers without
+     * evicting profiles. Called before a reload swaps storage or server-bucket config.
+     */
+    public void checkpointActiveSessions() {
+        EngineState s = this.state;
+        if (!s.config().networkSyncEnabled() || !s.config().networkIncludeServer()) return;
+
+        long nowEpoch = Instant.now().getEpochSecond();
+        long nowNanos = System.nanoTime();
+        String server = serverKey(s.config());
+        Storage storage = s.storage();
+        for (Map.Entry<UUID, PlayerProfile> entry : profiles.snapshot().entrySet()) {
+            PlayerProfile profile = entry.getValue();
+            if (!profile.hasActiveSession()) continue;
+            long delta = profile.sessionElapsedSeconds(nowNanos);
+            profile.clearSession();
+            if (storage.checkpointPlayTime(entry.getKey(), server, delta, nowEpoch) && delta > 0L) {
+                profile.addPersistedPlayTime(delta);
+            }
+        }
+    }
+
+    /**
      * Synchronously checkpoints every currently tracked online player's active session playtime.
      * Called from {@code FlectoneGrowthCore#shutdown()} before closing storage so session time
      * is never lost on server stop or plugin disable.
@@ -238,6 +307,8 @@ public final class GrowthEngine {
         EngineState s = this.state;
         Map<UUID, PlayerProfile> snapshot = profiles.snapshot();
         profiles.clear();
+        syncRefreshInFlight.clear();
+        syncRefreshDirty.clear();
         if (!s.config().networkSyncEnabled() || !s.config().networkIncludeServer()) return;
 
         long nowEpoch = Instant.now().getEpochSecond();
@@ -250,6 +321,27 @@ public final class GrowthEngine {
             long delta = profile.sessionElapsedSeconds(nowNanos);
             profile.clearSession();
             tracker.checkpoint(entry.getKey(), server, delta, nowEpoch);
+        }
+    }
+
+    /**
+     * Awaits completion of all currently queued per-player async storage operations up to {@code timeout},
+     * preventing {@code Storage#close()} from racing with in-flight quit checkpoints or mutations.
+     */
+    public void drainPending(Duration timeout) {
+        if (playerQueues.isEmpty()) return;
+        CompletableFuture<?>[] pending = playerQueues.values().toArray(CompletableFuture[]::new);
+        if (pending.length == 0) return;
+        long millis = timeout != null ? Math.max(0L, timeout.toMillis()) : 5_000L;
+        try {
+            CompletableFuture.allOf(pending).get(millis, TimeUnit.MILLISECONDS);
+        } catch (TimeoutException e) {
+            platform.logger().warning("Timed out after " + millis + "ms waiting for "
+                    + pending.length + " pending storage task(s) to finish.");
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+        } catch (ExecutionException ignored) {
+            // Individual tasks already logged their own errors before completing.
         }
     }
 
@@ -311,6 +403,10 @@ public final class GrowthEngine {
     public boolean isAtMaxGrowth(PlatformPlayer player) {
         EngineState s = this.state;
         PlayerProfile profile = profiles.get(player.uuid());
+        return isAtMaxGrowth(s, player, profile);
+    }
+
+    private boolean isAtMaxGrowth(EngineState s, PlatformPlayer player, PlayerProfile profile) {
         if (profile == null || profile.hasCustomScale()) return false;
 
         Double scale = player.currentScale();
@@ -365,8 +461,11 @@ public final class GrowthEngine {
         EngineState s = this.state;
         PlayerProfile profile = profiles.get(player.uuid());
         if (profile == null) return;
+        applyScaleInternal(s, player, profile, false);
+    }
 
-        if (!s.config().networkSyncEnabled()) {
+    private void applyScaleInternal(EngineState s, PlatformPlayer player, PlayerProfile profile, boolean alreadySampled) {
+        if (!alreadySampled && !s.config().networkSyncEnabled()) {
             profile.sampleLocalPlaytime(player.playedSeconds(), System.nanoTime());
         }
 
@@ -408,24 +507,34 @@ public final class GrowthEngine {
      */
     public void setCustomScale(PlatformPlayer player, double scale, DoubleConsumer onSuccess,
                                Runnable onOutOfRange, Runnable onStorageFailure) {
-        double min = minScale();
-        double max = maxScaleFor(player);
-        OptionalDouble clamped = ScaleMath.clampToRange(scale, min, max);
-        if (clamped.isEmpty()) {
+        EngineState snapshot = this.state;
+        UUID uuid = player.uuid();
+        PlayerProfile cached = profiles.get(uuid);
+        double min = minScale(snapshot.config());
+        double max = maxScaleFor(snapshot, cached != null ? cached.gender() : snapshot.genderRegistry().getDefault());
+        OptionalDouble initialClamped = ScaleMath.clampToRange(scale, min, max);
+        if (initialClamped.isEmpty()) {
             if (onOutOfRange != null) onOutOfRange.run();
             return;
         }
-        double finalScale = clamped.getAsDouble();
 
-        UUID uuid = player.uuid();
-        PlayerProfile profileAtCallTime = profiles.get(uuid);
         runSerialized(uuid, () -> {
             EngineState s = this.state;
+            Gender authoritativeGender = s.genderRegistry().resolve(s.storage().getGenderKey(uuid));
+            double curMin = minScale(s.config());
+            double curMax = maxScaleFor(s, authoritativeGender);
+            OptionalDouble validated = ScaleMath.clampToRange(scale, curMin, curMax);
+            if (validated.isEmpty()) {
+                platform.scheduler().runSync(() -> { if (onOutOfRange != null) onOutOfRange.run(); });
+                return;
+            }
+            double finalScale = validated.getAsDouble();
             boolean ok = s.storage().setCustomScale(uuid, finalScale);
             platform.scheduler().runSync(() -> {
                 if (ok) {
-                    if (profileAtCallTime != null && profiles.get(uuid) == profileAtCallTime) {
-                        profileAtCallTime.setCustomScale(finalScale);
+                    PlayerProfile live = profiles.get(uuid);
+                    if (live != null) {
+                        live.setCustomScale(finalScale);
                         if (player.isOnline()) applyScale(player);
                     }
                     messenger.broadcast(SyncMessage.scaleSet(uuid, finalScale, platform.serverId()));
@@ -439,14 +548,14 @@ public final class GrowthEngine {
 
     public void removeCustomScale(PlatformPlayer player, Runnable onSuccess, Runnable onFailure) {
         UUID uuid = player.uuid();
-        PlayerProfile profileAtCallTime = profiles.get(uuid);
         runSerialized(uuid, () -> {
             EngineState s = this.state;
             boolean ok = s.storage().removeCustomScale(uuid);
             platform.scheduler().runSync(() -> {
                 if (ok) {
-                    if (profileAtCallTime != null && profiles.get(uuid) == profileAtCallTime) {
-                        profileAtCallTime.setCustomScale(null);
+                    PlayerProfile live = profiles.get(uuid);
+                    if (live != null) {
+                        live.setCustomScale(null);
                         if (player.isOnline()) applyScale(player);
                     }
                     messenger.broadcast(SyncMessage.scaleRemoved(uuid, platform.serverId()));
@@ -465,31 +574,33 @@ public final class GrowthEngine {
     public void setGender(PlatformPlayer player, Gender gender, Runnable onSuccess, Runnable onFailure) {
         UUID uuid = player.uuid();
         PlayerProfile profileAtCallTime = profiles.get(uuid);
-        if (profileAtCallTime != null && profileAtCallTime.gender().equals(gender)) {
+        if (profileAtCallTime != null
+                && !playerQueues.containsKey(uuid)
+                && profileAtCallTime.gender().equals(gender)) {
             if (onSuccess != null) onSuccess.run();
             return;
         }
         runSerialized(uuid, () -> {
             EngineState s = this.state;
-            boolean ok = s.storage().setGenderKey(uuid, gender.key());
+            Gender resolved = s.genderRegistry().resolve(gender.key());
+            boolean ok = s.storage().setGenderKey(uuid, resolved.key());
             if (!ok) {
                 platform.scheduler().runSync(() -> { if (onFailure != null) onFailure.run(); });
                 return;
             }
 
-            double newMax = maxScaleFor(s, gender);
-            Double currentCustom = profileAtCallTime != null
-                    ? profileAtCallTime.customScale()
-                    : s.storage().getCustomScale(uuid);
-            boolean scaleClamped = clampCustomScaleForNewGender(s.storage(), uuid, gender, currentCustom, newMax);
+            double newMax = maxScaleFor(s, resolved);
+            Double currentCustom = s.storage().getCustomScale(uuid);
+            boolean scaleClamped = clampCustomScaleForNewGender(s.storage(), uuid, resolved, currentCustom, newMax);
 
             platform.scheduler().runSync(() -> {
-                if (profileAtCallTime != null && profiles.get(uuid) == profileAtCallTime) {
-                    profileAtCallTime.setGender(gender);
-                    if (scaleClamped) profileAtCallTime.setCustomScale(newMax);
+                PlayerProfile live = profiles.get(uuid);
+                if (live != null) {
+                    live.setGender(resolved);
+                    if (scaleClamped) live.setCustomScale(newMax);
                     if (player.isOnline()) applyScale(player);
                 }
-                messenger.broadcast(SyncMessage.genderSet(uuid, gender.key(), platform.serverId()));
+                messenger.broadcast(SyncMessage.genderSet(uuid, resolved.key(), platform.serverId()));
                 if (scaleClamped) {
                     messenger.broadcast(SyncMessage.scaleSet(uuid, newMax, platform.serverId()));
                 }
@@ -520,6 +631,9 @@ public final class GrowthEngine {
 
     public OfflineProfile loadOffline(UUID uuid) {
         EngineState s = this.state;
+        if (uuid == null) {
+            return new OfflineProfile(s.genderRegistry().getDefault(), null, s.config().growTimeSeconds(), 0L);
+        }
         StoredPlayerData stored = s.storage().loadStoredData(uuid, serverKey(s.config()));
         if (stored == null) stored = StoredPlayerData.EMPTY;
 
@@ -536,7 +650,7 @@ public final class GrowthEngine {
     }
 
     public boolean addPlaytimeSeconds(UUID uuid, long secondsToAdd) {
-        if (secondsToAdd <= 0) return false;
+        if (uuid == null || secondsToAdd <= 0) return false;
         EngineState s = this.state;
         boolean ok = s.storage().addPlayTime(uuid, serverKey(s.config()), secondsToAdd, Instant.now().getEpochSecond());
         if (ok) {
@@ -586,13 +700,16 @@ public final class GrowthEngine {
             played = profile.estimatedLocalPlaytimeSeconds(nowNanos);
         }
         long target = profile.targetGrowthSeconds() >= 0 ? profile.targetGrowthSeconds() : s.config().growTimeSeconds();
-        return new OfflineProfile(profile.gender(), profile.customScale(), target, played);
+        return new OfflineProfile(profile.gender(), profile.customScale(), target, played, profile.lastAppliedScale());
     }
 
     public double effectiveScale(OfflineProfile profile) {
         EngineState s = this.state;
         double min = minScale(s.config());
         double max = maxScaleFor(s, profile.gender());
+        if (profile.appliedScale() != null && Double.isFinite(profile.appliedScale())) {
+            return Math.max(min, Math.min(profile.appliedScale(), max));
+        }
         if (profile.hasCustomScale()) {
             double custom = profile.customScale();
             return Double.isFinite(custom) ? Math.max(min, Math.min(custom, max)) : min;
@@ -613,8 +730,9 @@ public final class GrowthEngine {
 
     public boolean isAtMaxGrowth(OfflineProfile profile) {
         if (profile.hasCustomScale()) return false;
+        EngineState s = this.state;
         double current = effectiveScale(profile);
-        double max = maxScaleFor(profile.gender());
+        double max = maxScaleFor(s, profile.gender());
         if (profile.targetGrowthSeconds() <= 0) return current >= max;
         return current >= max && growthProgress(profile) >= 1.0;
     }
@@ -628,31 +746,54 @@ public final class GrowthEngine {
         UUID uuid = message.playerUuid();
         if (!profiles.contains(uuid)) return; // player not online on this server, nothing to refresh
 
+        // Lossless per-UUID coalescing: if a refresh is already queued/running (e.g. gender+scale
+        // pair or a burst of frames), mark dirty so at most one trailing refresh runs after it.
+        if (!syncRefreshInFlight.add(uuid)) {
+            syncRefreshDirty.add(uuid);
+            return;
+        }
+        scheduleSyncRefresh(uuid);
+    }
+
+    private void scheduleSyncRefresh(UUID uuid) {
         // Treat incoming plugin messages strictly as cache-invalidation hints and re-read
         // authoritative state from the shared database so a spoofed/unauthenticated packet
         // on Bukkit can never alter a player's scale or gender directly.
         runSerialized(uuid, () -> {
-            EngineState s = this.state;
-            StoredPlayerData stored = s.storage().loadStoredData(uuid, serverKey(s.config()));
-            if (stored == null) return; // transient DB error - leave current state intact
+            try {
+                if (!profiles.contains(uuid)) return;
+                EngineState s = this.state;
+                StoredPlayerData stored = s.storage().loadStoredData(uuid, serverKey(s.config()));
+                if (stored == null) return; // transient DB error - leave current state intact
 
-            Gender authoritativeGender = s.genderRegistry().resolve(stored.genderKey());
-            Double authoritativeScale = stored.customScale();
-            double min = minScale(s.config());
-            double max = maxScaleFor(s, authoritativeGender);
-            Double clampedScale = (authoritativeScale != null && Double.isFinite(authoritativeScale))
-                    ? Math.max(min, Math.min(authoritativeScale, max))
-                    : null;
+                Gender authoritativeGender = s.genderRegistry().resolve(stored.genderKey());
+                Double authoritativeScale = stored.customScale();
+                double min = minScale(s.config());
+                double max = maxScaleFor(s, authoritativeGender);
+                Double clampedScale = (authoritativeScale != null && Double.isFinite(authoritativeScale))
+                        ? Math.max(min, Math.min(authoritativeScale, max))
+                        : null;
 
-            platform.scheduler().runSync(() -> {
-                PlayerProfile profile = profiles.get(uuid);
-                if (profile == null) return;
-                profile.setGender(authoritativeGender);
-                profile.setCustomScale(clampedScale);
+                platform.scheduler().runSync(() -> {
+                    PlayerProfile profile = profiles.get(uuid);
+                    if (profile == null) return;
+                    profile.setGender(authoritativeGender);
+                    profile.setCustomScale(clampedScale);
 
-                PlatformPlayer online = playerLookup.find(uuid);
-                if (online != null && online.isOnline()) applyScale(online);
-            });
+                    PlatformPlayer online = playerLookup.find(uuid);
+                    if (online != null && online.isOnline()) applyScale(online);
+                });
+            } finally {
+                if (syncRefreshDirty.remove(uuid) && profiles.contains(uuid)) {
+                    scheduleSyncRefresh(uuid);
+                } else {
+                    syncRefreshInFlight.remove(uuid);
+                    // Handle race where dirty was set right before remove(uuid) above.
+                    if (syncRefreshDirty.remove(uuid) && profiles.contains(uuid) && syncRefreshInFlight.add(uuid)) {
+                        scheduleSyncRefresh(uuid);
+                    }
+                }
+            }
         });
     }
 
@@ -662,25 +803,30 @@ public final class GrowthEngine {
      * load/mutation races without blocking unrelated players.
      */
     private void runSerialized(UUID uuid, Runnable task) {
+        CompletableFuture<Void> next = new CompletableFuture<>();
+        @SuppressWarnings("unchecked")
+        CompletableFuture<Void>[] prevHolder = new CompletableFuture[1];
         playerQueues.compute(uuid, (id, tail) -> {
-            CompletableFuture<Void> prev = tail != null ? tail : CompletableFuture.completedFuture(null);
-            CompletableFuture<Void> next = new CompletableFuture<>();
-            prev.whenComplete((ignored, err) -> {
-                try {
-                    platform.scheduler().runAsync(() -> {
-                        try {
-                            task.run();
-                        } finally {
-                            next.complete(null);
-                            playerQueues.remove(id, next);
-                        }
-                    });
-                } catch (RuntimeException e) {
-                    next.complete(null);
-                    playerQueues.remove(id, next);
-                }
-            });
+            prevHolder[0] = tail != null ? tail : CompletableFuture.completedFuture(null);
             return next;
+        });
+
+        // Attach continuation OUTSIDE playerQueues.compute() so an already-completed prev
+        // never executes runAsync or playerQueues.remove() recursively under the CHM bin lock.
+        prevHolder[0].whenComplete((ignored, err) -> {
+            try {
+                platform.scheduler().runAsync(() -> {
+                    try {
+                        task.run();
+                    } finally {
+                        next.complete(null);
+                        playerQueues.remove(uuid, next);
+                    }
+                });
+            } catch (RuntimeException e) {
+                next.complete(null);
+                playerQueues.remove(uuid, next);
+            }
         });
     }
 }

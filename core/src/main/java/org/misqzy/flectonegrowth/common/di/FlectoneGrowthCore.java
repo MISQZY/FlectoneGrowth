@@ -17,6 +17,7 @@ import org.misqzy.flectonegrowth.common.service.GrowthEngine;
 import org.misqzy.flectonegrowth.common.storage.Storage;
 import org.misqzy.flectonegrowth.common.storage.StorageFactory;
 
+import java.time.Duration;
 import java.util.logging.Logger;
 
 /**
@@ -35,8 +36,10 @@ public final class FlectoneGrowthCore {
             Messages messages
     ) {}
 
+    private static final Duration DRAIN_TIMEOUT = Duration.ofSeconds(5);
+
     private final Platform platform;
-    private GrowthEngine growthEngine;
+    private final GrowthEngine growthEngine;
     /** Single atomic snapshot of all reloadable state so readers never observe torn config/storage/messages combinations. */
     private volatile CoreState state;
     private volatile boolean closed;
@@ -44,32 +47,9 @@ public final class FlectoneGrowthCore {
     // Guards reload() and shutdown() against overlapping invocations.
     private final Object reloadLock = new Object();
 
-    private FlectoneGrowthCore(Platform platform) {
+    private FlectoneGrowthCore(Platform platform, NetworkMessenger messenger,
+                               PlayerLookup playerLookup, ConfigBundle resources) {
         this.platform = platform;
-    }
-
-    public CoreConfig config() { return state.config(); }
-    public IntegrationsConfig integrations() { return state.integrations(); }
-    public Storage storage() { return state.storage(); }
-    public GenderRegistry genderRegistry() { return state.genderRegistry(); }
-    public Messages messages() { return state.messages(); }
-    public Scheduler scheduler() { return platform.scheduler(); }
-    public GrowthEngine growthEngine() { return growthEngine; }
-
-    /**
-     * @param platform     platform-supplied handle (data folder, logger, scheduler, server id)
-     * @param messenger    cross-server sync transport (or {@link NetworkMessenger#DISABLED})
-     * @param playerLookup online-player lookup by UUID
-     * @param resources    every parsed config resource - see {@link ConfigBundle}
-     */
-    public static FlectoneGrowthCore bootstrap(Platform platform, NetworkMessenger messenger,
-                                               PlayerLookup playerLookup, ConfigBundle resources) {
-        FlectoneGrowthCore core = new FlectoneGrowthCore(platform);
-        core.buildAll(messenger, playerLookup, resources);
-        return core;
-    }
-
-    private void buildAll(NetworkMessenger messenger, PlayerLookup playerLookup, ConfigBundle resources) {
         CoreConfig initialConfig = new CoreConfig(resources.mainConfig());
         IntegrationsConfig initialIntegrations = new IntegrationsConfig(resources.integrationsConfig());
         GenderRegistry initialGenderRegistry = new GenderRegistry(resources.genderConfig(), initialConfig.maxScale());
@@ -88,6 +68,25 @@ public final class FlectoneGrowthCore {
                 initialStorage,
                 initialGenderRegistry
         );
+    }
+
+    public CoreConfig config() { return state.config(); }
+    public IntegrationsConfig integrations() { return state.integrations(); }
+    public Storage storage() { return state.storage(); }
+    public GenderRegistry genderRegistry() { return state.genderRegistry(); }
+    public Messages messages() { return state.messages(); }
+    public Scheduler scheduler() { return platform.scheduler(); }
+    public GrowthEngine growthEngine() { return growthEngine; }
+
+    /**
+     * @param platform     platform-supplied handle (data folder, logger, scheduler, server id)
+     * @param messenger    cross-server sync transport (or {@link NetworkMessenger#DISABLED})
+     * @param playerLookup online-player lookup by UUID
+     * @param resources    every parsed config resource - see {@link ConfigBundle}
+     */
+    public static FlectoneGrowthCore bootstrap(Platform platform, NetworkMessenger messenger,
+                                               PlayerLookup playerLookup, ConfigBundle resources) {
+        return new FlectoneGrowthCore(platform, messenger, playerLookup, resources);
     }
 
     /** Falls back to YAML storage if the configured backend fails to initialise (e.g. bad DB credentials or invalid table-prefix). */
@@ -127,7 +126,10 @@ public final class FlectoneGrowthCore {
 
             // Build all pure-memory configs BEFORE opening a new storage pool so a failure
             // in gender/integrations/messages can never leak an opened HikariDataSource.
-            CoreConfig newConfig = new CoreConfig(resources.mainConfig());
+            // Pin network.sync-enabled to its boot-time value (the plugin messaging channel is
+            // registered once at bootstrap), matching the restart-required warning below.
+            boolean configuredSync = resources.mainConfig().getBoolean("network.sync-enabled", false);
+            CoreConfig newConfig = new CoreConfig(resources.mainConfig(), oldConfig.networkSyncEnabled());
             IntegrationsConfig newIntegrations = new IntegrationsConfig(resources.integrationsConfig());
             GenderRegistry newGenderRegistry = new GenderRegistry(resources.genderConfig(), newConfig.maxScale());
             Messages newMessages = new Messages(resources.messagesByLocale(), newConfig.locale(),
@@ -135,14 +137,22 @@ public final class FlectoneGrowthCore {
 
             Storage newStorage = oldStorage;
             boolean storageChanged = storageChanged(oldConfig, oldStorage, newConfig);
+            boolean sessionBucketChanged = storageChanged
+                    || oldConfig.networkIncludeServer() != newConfig.networkIncludeServer()
+                    || oldConfig.networkPerServer() != newConfig.networkPerServer();
+
+            if (sessionBucketChanged) {
+                growthEngine.checkpointActiveSessions();
+            }
             if (storageChanged) {
                 newStorage = initStorage(platform, newConfig);
             }
 
             try {
-                if (oldConfig.networkSyncEnabled() != newConfig.networkSyncEnabled()) {
+                if (oldConfig.networkSyncEnabled() != configuredSync) {
                     platform.logger().warning("network.sync-enabled changed (" + oldConfig.networkSyncEnabled() + " -> "
-                            + newConfig.networkSyncEnabled() + "); restart the server for it to take effect.");
+                            + configuredSync + "); keeping " + oldConfig.networkSyncEnabled()
+                            + " until the server restarts.");
                 }
 
                 this.state = new CoreState(newConfig, newIntegrations, newStorage, newGenderRegistry, newMessages);
@@ -156,6 +166,7 @@ public final class FlectoneGrowthCore {
             }
 
             if (storageChanged && oldStorage != newStorage) {
+                growthEngine.drainPending(DRAIN_TIMEOUT);
                 oldStorage.close();
             }
         }
@@ -195,6 +206,9 @@ public final class FlectoneGrowthCore {
                 } catch (RuntimeException e) {
                     platform.logger().warning("Failed to flush online playtimes during shutdown: " + e.getMessage());
                 }
+                // Wait for any already-queued unloadPlayer()/mutation tasks before closing storage
+                // (during /stop, PlayerQuitEvent fires before onDisable()).
+                growthEngine.drainPending(DRAIN_TIMEOUT);
             }
             CoreState current = this.state;
             if (current != null && current.storage() != null) {

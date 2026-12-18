@@ -36,7 +36,7 @@ public final class GenderRegistry {
 
         String defaultKey = genderConfig.getString("default", Gender.DEFAULT_KEY).trim().toLowerCase(Locale.ROOT);
 
-        List<Map.Entry<Gender, List<String>>> pendingAliases = new ArrayList<>();
+        Map<String, List<String>> pendingAliases = new LinkedHashMap<>();
         ConfigView types = genderConfig.getSection("types");
         if (types != null) {
             for (String key : types.keys()) {
@@ -49,18 +49,20 @@ public final class GenderRegistry {
                 Gender gender = new Gender(normalizedKey, maxScale);
                 byKey.put(normalizedKey, gender);
                 byAlias.put(normalizedKey, gender);
-                pendingAliases.add(Map.entry(gender, entry.getStringList("aliases")));
+                pendingAliases.put(normalizedKey, entry.getStringList("aliases"));
             }
         }
 
         // Register aliases in a second pass with putIfAbsent so an alias on a later
-        // gender can never hijack another gender's primary key.
-        for (Map.Entry<Gender, List<String>> pair : pendingAliases) {
+        // gender can never hijack another gender's primary key, resolving against the final byKey entry.
+        for (Map.Entry<String, List<String>> pair : pendingAliases.entrySet()) {
+            Gender target = byKey.get(pair.getKey());
+            if (target == null) continue;
             for (String alias : pair.getValue()) {
                 if (alias == null) continue;
                 String normalized = alias.trim().toLowerCase(Locale.ROOT);
                 if (!normalized.isEmpty()) {
-                    byAlias.putIfAbsent(normalized, pair.getKey());
+                    byAlias.putIfAbsent(normalized, target);
                 }
             }
         }
@@ -109,7 +111,8 @@ public final class GenderRegistry {
 
     public double getMaxScaleFor(Gender gender) {
         if (!enabled || gender == null) return globalMaxScale;
-        return sanitizeScale(gender.maxScale(), globalMaxScale);
+        Gender current = byKey.get(gender.key());
+        return sanitizeScale((current != null ? current : gender).maxScale(), globalMaxScale);
     }
 
     public boolean isGenderInput(String value) {

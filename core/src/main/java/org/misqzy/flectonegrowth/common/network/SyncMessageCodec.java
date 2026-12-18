@@ -40,15 +40,26 @@ public final class SyncMessageCodec {
         if (!Double.isFinite(message.doubleValue())) {
             throw new IllegalArgumentException("SyncMessage doubleValue must be finite");
         }
+        String sourceServerId = message.sourceServerId() != null ? message.sourceServerId() : "";
+        if (sourceServerId.isBlank()) {
+            throw new IllegalArgumentException("Empty sourceServerId in SyncMessage");
+        }
+        String stringValue = message.stringValue() != null ? message.stringValue() : "";
+        if (message.type() == SyncMessage.Type.GENDER_SET && stringValue.isBlank()) {
+            throw new IllegalArgumentException("GENDER_SET SyncMessage missing gender key");
+        }
+        if (message.type() == SyncMessage.Type.SCALE_SET && message.doubleValue() <= 0.0) {
+            throw new IllegalArgumentException("SCALE_SET SyncMessage requires positive scale");
+        }
         try (ByteArrayOutputStream bos = new ByteArrayOutputStream();
              DataOutputStream out = new DataOutputStream(bos)) {
             out.writeByte(PROTOCOL_VERSION);
             writeBoundedUtf(out, message.type().name());
             out.writeLong(message.playerUuid().getMostSignificantBits());
             out.writeLong(message.playerUuid().getLeastSignificantBits());
-            writeBoundedUtf(out, message.stringValue() != null ? message.stringValue() : "");
+            writeBoundedUtf(out, stringValue);
             out.writeDouble(message.doubleValue());
-            writeBoundedUtf(out, message.sourceServerId() != null ? message.sourceServerId() : "");
+            writeBoundedUtf(out, sourceServerId);
             out.flush();
             byte[] encoded = bos.toByteArray();
             if (encoded.length > MAX_PAYLOAD_BYTES) {

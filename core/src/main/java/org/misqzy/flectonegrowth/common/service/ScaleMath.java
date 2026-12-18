@@ -25,7 +25,8 @@ public final class ScaleMath {
     }
 
     public static String format(double scale, String unit) {
-        return String.format(Locale.US, "%.2f %s", toMeters(scale), unit).trim();
+        String safeUnit = unit != null ? unit : "";
+        return String.format(Locale.US, "%.2f %s", toMeters(scale), safeUnit).trim();
     }
 
     public static String formatValue(double scale) {
@@ -70,7 +71,7 @@ public final class ScaleMath {
      * round trip through a 2-decimal display can introduce in either
      * direction.
      */
-    private static final double BOUNDARY_TOLERANCE = 0.005 / METERS_AT_SCALE_ONE;
+    private static final double BOUNDARY_TOLERANCE = (0.005 / METERS_AT_SCALE_ONE) + 1e-12;
 
     /**
      * {@code value} clamped into {@code [min, max]} - but only if it's

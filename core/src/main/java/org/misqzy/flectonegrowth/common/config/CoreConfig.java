@@ -62,6 +62,11 @@ public final class CoreConfig {
     private static final Logger CONFIG_LOGGER = Logger.getLogger("FlectoneGrowth");
 
     public CoreConfig(ConfigView cfg) {
+        this(cfg, null);
+    }
+
+    /** Creates a config snapshot optionally pinning {@code network.sync-enabled} to a boot-time value across reloads. */
+    public CoreConfig(ConfigView cfg, Boolean pinnedNetworkSyncEnabled) {
         this.version = cfg.getString("version", "0.0.0").trim();
         this.minScale = sanitizePositive(cfg.getDouble("scale.min", 0.3), 0.3);
         this.maxScale = sanitizePositive(cfg.getDouble("scale.max", 1.0), 1.0);
@@ -118,7 +123,8 @@ public final class CoreConfig {
         this.idleTimeoutMs = cfg.getLong("storage.database.pool.idle-timeout", 600_000L);
         this.maxLifetimeMs = cfg.getLong("storage.database.pool.max-lifetime", 1_800_000L);
 
-        this.networkSyncEnabled = cfg.getBoolean("network.sync-enabled", false);
+        boolean configuredSync = cfg.getBoolean("network.sync-enabled", false);
+        this.networkSyncEnabled = pinnedNetworkSyncEnabled != null ? pinnedNetworkSyncEnabled : configuredSync;
         this.networkPerServer = cfg.getBoolean("network.per-server", false);
         this.networkIncludeServer = cfg.getBoolean("network.include-server", true);
 
