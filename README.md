@@ -1,11 +1,4 @@
 <div align="center">
-  <h3>
-    <a href="README.md">EN</a> |
-    <a href="README-RU.md">RU</a>
-  </h3>
-</div>
-
-<div align="center">
   <a href="https://github.com/MISQZY/FlectoneGrowth/releases"><img src="https://flectone.net/assets/badges/bukkit.webp" alt="bukkit"></a>
   <a href="https://github.com/MISQZY/FlectoneGrowth/releases"><img src="https://flectone.net/assets/badges/spigot.webp" alt="spigot"></a>
   <a href="https://github.com/MISQZY/FlectoneGrowth/releases"><img src="https://flectone.net/assets/badges/paper.webp" alt="paper"></a>
@@ -17,7 +10,6 @@
 
   <a href="https://github.com/MISQZY/FlectoneGrowth/releases"><img src="https://img.shields.io/github/v/release/MISQZY/FlectoneGrowth?include_prereleases&style=for-the-badge&color=5494FF&label=Release" alt="Release"></a>
   <a href="https://github.com/MISQZY/FlectoneGrowth/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/MISQZY/FlectoneGrowth/ci.yml?branch=master&style=for-the-badge&label=CI" alt="CI"></a>
-  <a href="Release.md"><img src="https://img.shields.io/badge/Changelog-Release.md-A6D8FF?style=for-the-badge" alt="Changelog"></a>
   <img src="https://img.shields.io/badge/Java-21%2B-orange?style=for-the-badge" alt="Java 21+">
   <img src="https://img.shields.io/badge/Minecraft-1.20.5%2B-brightgreen?style=for-the-badge" alt="Minecraft 1.20.5+">
 </div>
