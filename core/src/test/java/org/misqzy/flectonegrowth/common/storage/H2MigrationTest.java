@@ -305,4 +305,66 @@ class H2MigrationTest {
         assertTrue(sql060.stream().anyMatch(s -> s.contains("VARCHAR(32)")), sql060.toString());
         assertTrue(steps.get(1).statements(StorageType.YAML, new TableNames(PREFIX)).isEmpty());
     }
+
+    @Test
+    void checkpointAndBatchPlaytimeWorkAndClearDuplicateUsernames() {
+        H2Storage h = open(newDir("batch-checkpoint"));
+        UUID u1 = UUID.randomUUID();
+        UUID u2 = UUID.randomUUID();
+        assertTrue(h.recordJoin(u1, "srv", 1000L));
+        assertTrue(h.checkpointPlayTime(u1, "srv", 120L, 1120L));
+        assertEquals(120L, h.getPlayTime(u1, "srv").total());
+        assertEquals(1120L, h.getPlayTime(u1, "srv").last());
+
+        assertTrue(h.upsertUsername(u1, "SharedName"));
+        int written = h.addPlayTimeBatch(
+                java.util.Map.of(u1, 30L, u2, 500L),
+                java.util.Map.of(u2, "SharedName"),
+                "srv",
+                2000L
+        );
+        assertEquals(2, written);
+        assertEquals(150L, h.getPlayTime(u1, "srv").total());
+        assertEquals(500L, h.getPlayTime(u2, "srv").total());
+        assertEquals(u2, h.findUuidByUsername("sharedname"));
+    }
+
+    @Test
+    void legacyPlayerGrowthTablesAreRenamedIntoDefaultPrefixPreservingData() throws Exception {
+        File dir = newDir("legacy-rename");
+        new File(dir, "data").mkdirs();
+        UUID playerUuid = UUID.randomUUID();
+        try (Connection c = connect(dir); Statement s = c.createStatement()) {
+            s.execute("CREATE TABLE playergrowth_player (id INT AUTO_INCREMENT PRIMARY KEY, uuid VARCHAR(36) NOT NULL UNIQUE, username VARCHAR_IGNORECASE(32))");
+            s.execute("CREATE INDEX idx_playergrowth_player_username ON playergrowth_player (username)");
+            s.execute("CREATE TABLE playergrowth_scales (player_id INT PRIMARY KEY, scale DOUBLE NOT NULL, valid BOOLEAN NOT NULL DEFAULT TRUE, FOREIGN KEY (player_id) REFERENCES playergrowth_player(id))");
+            s.execute("CREATE TABLE playergrowth_genders (player_id INT PRIMARY KEY, gender_key VARCHAR(32) NOT NULL DEFAULT 'male', valid BOOLEAN NOT NULL DEFAULT TRUE, FOREIGN KEY (player_id) REFERENCES playergrowth_player(id))");
+            s.execute("CREATE TABLE playergrowth_growth_time (player_id INT PRIMARY KEY, growth_seconds BIGINT NOT NULL, valid BOOLEAN NOT NULL DEFAULT TRUE, FOREIGN KEY (player_id) REFERENCES playergrowth_player(id))");
+            s.execute("CREATE TABLE playergrowth_schema_version (id INT PRIMARY KEY, version VARCHAR(32) NOT NULL)");
+            s.execute("CREATE TABLE playergrowth_playtime (player_id INT NOT NULL, server VARCHAR(64) NOT NULL DEFAULT '', first_seen BIGINT NOT NULL, last_seen BIGINT NOT NULL, total_seconds BIGINT NOT NULL DEFAULT 0, sessions INT NOT NULL DEFAULT 0, PRIMARY KEY (player_id, server), FOREIGN KEY (player_id) REFERENCES playergrowth_player(id))");
+            s.execute("INSERT INTO playergrowth_schema_version VALUES (1, '0.6.1')");
+            s.execute("INSERT INTO playergrowth_player (uuid, username) VALUES ('" + playerUuid + "', 'LegacyHero')");
+            s.execute("INSERT INTO playergrowth_scales VALUES (1, 1.4, TRUE)");
+        }
+
+        H2Storage h = open(dir);
+        assertEquals(playerUuid, h.findUuidByUsername("legacyhero"));
+        assertEquals(1.4, h.getCustomScale(playerUuid));
+    }
+
+    @Test
+    void schema027BackfillAndH2PrimaryKeySwapAreIdempotentOnRetry() throws Exception {
+        File dir = newDir("retry-027");
+        open(dir);
+        storage.close();
+
+        // Running 0.2.7 against an already-migrated schema (all child uuid columns dropped, PKs already swapped)
+        // must cleanly skip every statement rather than injecting player into its own UNION or failing DROP PK.
+        List<SchemaMigration> steps = SchemaMigrations.pending("0.2.1", "0.2.7");
+        assertEquals(1, steps.size());
+        List<String> sql027 = steps.get(0).statements(StorageType.H2, new TableNames(PREFIX));
+        try (Connection c = connect(dir)) {
+            assertDoesNotThrow(() -> SchemaMigrationRunner.run(c, sql027));
+        }
+    }
 }

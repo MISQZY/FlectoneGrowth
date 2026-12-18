@@ -45,4 +45,32 @@ class GrowthBlockCacheTest {
         assertTrue(third);
         assertEquals(2, scans.get());
     }
+
+    @Test
+    void expiresCachedResultAfterTtlSoStationaryPlayerSeesBlockChanges() {
+        UUID player = UUID.randomUUID();
+        UUID world = UUID.randomUUID();
+        AtomicInteger scans = new AtomicInteger();
+
+        long t0 = 1_000_000_000L;
+        assertTrue(GrowthBlockCache.compute(player, world, 100, 640, 100, 60, 180, t0, () -> {
+            scans.incrementAndGet();
+            return true;
+        }));
+        assertEquals(1, scans.get());
+
+        // Within TTL -> cache hit
+        assertTrue(GrowthBlockCache.compute(player, world, 100, 640, 100, 60, 180, t0 + 1_000_000_000L, () -> {
+            scans.incrementAndGet();
+            return false;
+        }));
+        assertEquals(1, scans.get());
+
+        // Past TTL -> rescans and picks up that ceiling block was broken
+        assertFalse(GrowthBlockCache.compute(player, world, 100, 640, 100, 60, 180, t0 + GrowthBlockCache.TTL_NANOS + 1L, () -> {
+            scans.incrementAndGet();
+            return false;
+        }));
+        assertEquals(2, scans.get());
+    }
 }

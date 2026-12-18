@@ -165,7 +165,7 @@ public final class LegacyText {
         }
     }
 
-    private static BaseComponent[] toBungee(Component component) {
+    static BaseComponent[] toBungee(Component component) {
         return new BaseComponent[]{convert(component)};
     }
 

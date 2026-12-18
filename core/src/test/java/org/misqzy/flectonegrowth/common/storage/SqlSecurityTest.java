@@ -42,5 +42,12 @@ class SqlSecurityTest {
         // MySQL address-equals host injection blocked
         assertThrows(IllegalArgumentException.class, () -> AbstractSqlStorage.buildSanitizedJdbcUrl(
                 "jdbc:mysql://", settings("(host=127.0.0.1,port=3306,allowLoadLocalInfile=true)", 3306, "growth", ""), "sslMode=PREFERRED"));
+        // Extended MySQL/MariaDB classloading, keystore/cert-path, and credential override params blocked
+        assertThrows(IllegalArgumentException.class, () -> AbstractSqlStorage.buildSanitizedJdbcUrl(
+                "jdbc:mysql://", settings("localhost", 3306, "growth", "propertiesTransform=evil.Transform"), "sslMode=PREFERRED"));
+        assertThrows(IllegalArgumentException.class, () -> AbstractSqlStorage.buildSanitizedJdbcUrl(
+                "jdbc:mariadb://", settings("localhost", 3306, "growth", "serverSslCert=/etc/passwd"), "sslMode=disable"));
+        assertThrows(IllegalArgumentException.class, () -> AbstractSqlStorage.buildSanitizedJdbcUrl(
+                "jdbc:mariadb://", settings("localhost", 3306, "growth", "keyStore=/tmp/x&user=root"), "sslMode=disable"));
     }
 }
