@@ -8,6 +8,7 @@ import net.flectone.pulse.model.event.lifecycle.ReloadEvent;
 import net.flectone.pulse.platform.registry.ListenerRegistry;
 import org.bukkit.Bukkit;
 import org.bukkit.event.EventHandler;
+import org.bukkit.event.HandlerList;
 import org.bukkit.event.Listener;
 import org.bukkit.event.server.PluginDisableEvent;
 import org.bukkit.event.server.PluginEnableEvent;
@@ -79,10 +80,11 @@ public final class FlectonePulseLifecycleListener implements Listener {
         return listener;
     }
 
-    /** Call from {@code onDisable()}: makes this instance's permanently registered FlectonePulse handlers inert. */
+    /** Call from {@code onDisable()}: unregisters the Bukkit listener and makes permanently registered FlectonePulse handlers inert. */
     public void shutdown() {
         disabled = true;
         cancelPolling();
+        HandlerList.unregisterAll(this);
         FlectonePulseHealthCheck.resetSummary();
     }
 
@@ -196,8 +198,8 @@ public final class FlectonePulseLifecycleListener implements Listener {
                     o.onFlectonePulseReloaded(event.isSuccessful(),
                             event.reloadException() != null ? event.reloadException().getMessage() : null);
                 }
-            } catch (RuntimeException ignored) {
-                // Never propagate exceptions back into FlectonePulse's event bus
+            } catch (RuntimeException | LinkageError ignored) {
+                // Never propagate exceptions or linkage mismatches back into FlectonePulse's event bus
             }
             return event;
         }
@@ -209,8 +211,8 @@ public final class FlectonePulseLifecycleListener implements Listener {
                 if (o != null && !o.disabled && event.type() == EnableEvent.Type.READY) {
                     o.logSummaryLater();
                 }
-            } catch (RuntimeException ignored) {
-                // Never propagate exceptions back into FlectonePulse's event bus
+            } catch (RuntimeException | LinkageError ignored) {
+                // Never propagate exceptions or linkage mismatches back into FlectonePulse's event bus
             }
             return event;
         }

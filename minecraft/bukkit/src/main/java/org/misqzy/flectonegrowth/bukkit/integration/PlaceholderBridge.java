@@ -41,7 +41,7 @@ public interface PlaceholderBridge {
 
                 @Override
                 public void unregister() {
-                    hook.clearCache();
+                    hook.shutdown();
                     if (Bukkit.getPluginManager().isPluginEnabled("PlaceholderAPI")) {
                         hook.unregister();
                     }

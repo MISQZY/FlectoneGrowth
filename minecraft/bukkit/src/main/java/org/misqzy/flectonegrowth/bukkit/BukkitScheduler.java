@@ -33,11 +33,11 @@ public final class BukkitScheduler implements Scheduler {
 
     @Override
     public void runSync(Runnable task) {
+        if (!plugin.isEnabled()) return;
         if (Bukkit.isPrimaryThread()) {
             task.run();
             return;
         }
-        if (!plugin.isEnabled()) return;
         try {
             Bukkit.getScheduler().runTask(plugin, task);
         } catch (IllegalPluginAccessException ignored) {

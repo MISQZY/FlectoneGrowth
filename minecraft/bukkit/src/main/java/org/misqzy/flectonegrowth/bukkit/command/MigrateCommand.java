@@ -20,7 +20,9 @@ import org.misqzy.flectonegrowth.common.service.GrowthEngine;
 import java.io.File;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.DirectoryStream;
 import java.nio.file.Files;
+import java.nio.file.Path;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -53,101 +55,111 @@ public final class MigrateCommand {
             return;
         }
 
-        // Snapshot live online players on the main thread (never touch CraftPlayer#getStatistic off-thread).
-        Map<UUID, Long> onlineSeconds = new HashMap<>();
-        Map<UUID, String> onlineNames = new HashMap<>();
-        for (Player player : Bukkit.getOnlinePlayers()) {
-            long seconds = player.getStatistic(Statistic.PLAY_ONE_MINUTE) / TICKS_PER_SECOND;
-            onlineSeconds.put(player.getUniqueId(), seconds);
-            onlineNames.put(player.getUniqueId(), player.getName());
-        }
+        boolean handedOff = false;
+        try {
+            // Snapshot live online players on the main thread (never touch CraftPlayer#getStatistic off-thread).
+            Map<UUID, Long> onlineSeconds = new HashMap<>();
+            Map<UUID, String> onlineNames = new HashMap<>();
+            for (Player player : Bukkit.getOnlinePlayers()) {
+                long seconds = player.getStatistic(Statistic.PLAY_ONE_MINUTE) / TICKS_PER_SECOND;
+                onlineSeconds.put(player.getUniqueId(), seconds);
+                onlineNames.put(player.getUniqueId(), player.getName());
+            }
 
-        File statsDir = primaryStatsDir();
-        File[] statFiles = statsDir != null && statsDir.isDirectory()
-                ? statsDir.listFiles((dir, name) -> name.endsWith(".json"))
-                : null;
-        int estimatedTotal = Math.max(onlineSeconds.size(), statFiles != null ? statFiles.length : 0);
+            File statsDir = primaryStatsDir();
+            FlectoneGrowthMessages.send(core, sender, "admin.migrate-playtime-started",
+                    Map.of("count", String.valueOf(onlineSeconds.size())));
 
-        FlectoneGrowthMessages.send(core, sender, "admin.migrate-playtime-started",
-                Map.of("count", String.valueOf(estimatedTotal)));
+            if (!plugin.isEnabled()) return;
 
-        core.scheduler().runAsync(() -> {
-            try {
-                Map<UUID, Long> secondsByUuid = new HashMap<>();
-                Map<UUID, String> namesByUuid = new HashMap<>(onlineNames);
-                int skipped = 0;
+            core.scheduler().runAsync(() -> {
+                try {
+                    Map<UUID, Long> secondsByUuid = new HashMap<>();
+                    Map<UUID, String> namesByUuid = new HashMap<>(onlineNames);
+                    int skipped = 0;
 
-                // Include online players from main-thread snapshot.
-                for (Map.Entry<UUID, Long> entry : onlineSeconds.entrySet()) {
-                    if (entry.getValue() > 0L) secondsByUuid.put(entry.getKey(), entry.getValue());
-                    else skipped++;
-                }
-
-                // Read offline player stats JSON files directly off-thread (no Bukkit.getOfflinePlayers() freeze).
-                if (statFiles != null) {
-                    for (File file : statFiles) {
-                        if (!file.isFile()) continue;
-                        String fileName = file.getName();
-                        String uuidPart = fileName.substring(0, fileName.length() - ".json".length());
-                        UUID uuid;
-                        try {
-                            uuid = UUID.fromString(uuidPart);
-                        } catch (IllegalArgumentException ignored) {
-                            continue;
-                        }
-                        if (onlineSeconds.containsKey(uuid)) continue; // already captured live on main thread
-
-                        long seconds = readPlaytimeSecondsFromFile(file);
-                        if (seconds > 0L) secondsByUuid.put(uuid, seconds);
+                    // Include online players from main-thread snapshot.
+                    for (Map.Entry<UUID, Long> entry : onlineSeconds.entrySet()) {
+                        if (entry.getValue() > 0L) secondsByUuid.put(entry.getKey(), entry.getValue());
                         else skipped++;
                     }
-                }
 
-                GrowthEngine engine = core.growthEngine();
-                int migrated = engine.addPlaytimeBatch(secondsByUuid, namesByUuid);
-                int finalSkipped = skipped + Math.max(0, secondsByUuid.size() - migrated);
+                    // Stream offline player stats JSON files off-thread (no main-thread listFiles() stall).
+                    if (statsDir != null && statsDir.isDirectory()) {
+                        try (DirectoryStream<Path> stream = Files.newDirectoryStream(statsDir.toPath(), "*.json")) {
+                            for (Path path : stream) {
+                                if (!Files.isRegularFile(path)) continue;
+                                String fileName = path.getFileName().toString();
+                                String uuidPart = fileName.substring(0, fileName.length() - ".json".length());
+                                UUID uuid;
+                                try {
+                                    uuid = UUID.fromString(uuidPart);
+                                } catch (IllegalArgumentException ignored) {
+                                    skipped++;
+                                    continue;
+                                }
+                                if (onlineSeconds.containsKey(uuid)) continue; // already captured live on main thread
 
-                core.scheduler().runSync(() -> {
-                    if (!(sender instanceof Player p) || p.isOnline()) {
-                        FlectoneGrowthMessages.send(core, sender, "admin.migrate-playtime-done", Map.of(
-                                "migrated", String.valueOf(migrated),
-                                "skipped", String.valueOf(finalSkipped)));
-
-                        if (!core.config().networkSyncEnabled()) {
-                            FlectoneGrowthMessages.send(core, sender, "admin.migrate-playtime-sync-disabled");
-                            return;
+                                long seconds = readPlaytimeSecondsFromFile(path.toFile());
+                                if (seconds > 0L) secondsByUuid.put(uuid, seconds);
+                                else skipped++;
+                            }
+                        } catch (IOException e) {
+                            PluginLog.warn(plugin.getLogger(), "Scanning world stats directory", e);
                         }
                     }
 
-                    if (core.config().networkSyncEnabled()) {
-                        List<PlatformPlayer> online = Bukkit.getOnlinePlayers().stream()
-                                .<PlatformPlayer>map(BukkitPlayerAdapter::new)
-                                .toList();
-                        engine.refreshAfterReload(online);
-                    }
-                });
-            } catch (RuntimeException e) {
-                PluginLog.error(plugin.getLogger(), "Playtime migration", e);
-                core.scheduler().runSync(() -> {
-                    if (!(sender instanceof Player p) || p.isOnline()) {
-                        FlectoneGrowthMessages.send(core, sender, "command.error");
-                    }
-                });
-            } finally {
+                    GrowthEngine engine = core.growthEngine();
+                    int migrated = engine.addPlaytimeBatch(secondsByUuid, namesByUuid);
+                    int finalSkipped = skipped + Math.max(0, secondsByUuid.size() - migrated);
+
+                    core.scheduler().runSync(() -> {
+                        if (!(sender instanceof Player p) || p.isOnline()) {
+                            FlectoneGrowthMessages.send(core, sender, "admin.migrate-playtime-done", Map.of(
+                                    "migrated", String.valueOf(migrated),
+                                    "skipped", String.valueOf(finalSkipped)));
+
+                            if (!core.config().networkSyncEnabled()) {
+                                FlectoneGrowthMessages.send(core, sender, "admin.migrate-playtime-sync-disabled");
+                                return;
+                            }
+                        }
+
+                        if (core.config().networkSyncEnabled()) {
+                            List<PlatformPlayer> online = Bukkit.getOnlinePlayers().stream()
+                                    .<PlatformPlayer>map(BukkitPlayerAdapter::new)
+                                    .toList();
+                            engine.refreshAfterReload(online);
+                        }
+                    });
+                } catch (RuntimeException e) {
+                    PluginLog.error(plugin.getLogger(), "Playtime migration", e);
+                    core.scheduler().runSync(() -> {
+                        if (!(sender instanceof Player p) || p.isOnline()) {
+                            FlectoneGrowthMessages.send(core, sender, "command.error");
+                        }
+                    });
+                } finally {
+                    migrationInProgress.set(false);
+                }
+            });
+            handedOff = true;
+        } finally {
+            if (!handedOff) {
                 migrationInProgress.set(false);
             }
-        });
+        }
     }
 
     /** Primary world's {@code stats/} directory, or {@code null} if unavailable. */
-    static File primaryStatsDir() {
+    public static File primaryStatsDir() {
         List<World> worlds = Bukkit.getWorlds();
         if (worlds.isEmpty()) return null;
         return new File(worlds.get(0).getWorldFolder(), "stats");
     }
 
     /** Reads an offline player's vanilla {@code play_time} stat directly from {@code world/stats/<uuid>.json}. */
-    static long readOfflinePlaytimeSeconds(File statsDir, UUID uuid) {
+    public static long readOfflinePlaytimeSeconds(File statsDir, UUID uuid) {
         if (statsDir == null || uuid == null) return 0L;
         File file = new File(statsDir, uuid + ".json");
         return file.isFile() ? readPlaytimeSecondsFromFile(file) : 0L;

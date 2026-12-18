@@ -1,20 +1,20 @@
 package org.misqzy.flectonegrowth.bukkit.integration;
 
-import lombok.RequiredArgsConstructor;
 import me.clip.placeholderapi.expansion.PlaceholderExpansion;
 import org.bukkit.OfflinePlayer;
-import org.bukkit.entity.Player;
 import org.jetbrains.annotations.NotNull;
 import org.jetbrains.annotations.Nullable;
+import org.misqzy.flectonegrowth.bukkit.BuildVersion;
+import org.misqzy.flectonegrowth.bukkit.command.MigrateCommand;
 import org.misqzy.flectonegrowth.common.di.FlectoneGrowthCore;
 import org.misqzy.flectonegrowth.common.domain.OfflineProfile;
 import org.misqzy.flectonegrowth.common.lang.TimeFormatter;
+import org.misqzy.flectonegrowth.common.log.PluginLog;
 import org.misqzy.flectonegrowth.common.platform.Scheduler;
 import org.misqzy.flectonegrowth.common.service.GrowthEngine;
 import org.misqzy.flectonegrowth.common.service.ScaleMath;
-import org.misqzy.flectonegrowth.bukkit.BuildVersion;
-import org.misqzy.flectonegrowth.bukkit.FlectoneGrowthMessages;
 
+import java.io.File;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -22,23 +22,19 @@ import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicLong;
-import java.util.stream.Collectors;
 import java.util.function.BooleanSupplier;
 import java.util.function.DoubleSupplier;
 import java.util.function.LongSupplier;
 import java.util.function.Supplier;
+import java.util.logging.Logger;
+import java.util.stream.Collectors;
 
 /**
- * Exposes {@code %flectonegrowth_<placeholder>%} to other plugins. Swapped
- * from {@code FlectoneGrowthService} to {@link GrowthEngine} + a fresh
- * {@link BukkitPlayerAdapter} per call, same pattern every command class
- * uses - unchanged in spirit from the original hook.
- *
- * <p>{@link #getPlaceholders()} lists every placeholder below so
- * {@code /papi info flectonegrowth} documents them instead of showing an
- * empty "Placeholders" section.</p>
+ * Exposes {@code %flectonegrowth_<placeholder>%} to other plugins. Reads online
+ * players strictly from thread-safe {@link GrowthEngine#snapshotOnline} (never
+ * touching Bukkit/NMS attributes or {@code Player#getLocale()} off-thread) and
+ * resolves offline players asynchronously with TTL caching and error backoff.
  */
-@RequiredArgsConstructor
 public final class PlaceholderAPIHook extends PlaceholderExpansion {
 
     private static final List<String> PLACEHOLDERS = List.of(
@@ -72,16 +68,32 @@ public final class PlaceholderAPIHook extends PlaceholderExpansion {
      * consumers re-resolve every refresh) then gets real data.
      */
     private static final long OFFLINE_CACHE_TTL_MILLIS = 3_000L;
+    /** Backoff window after an offline storage lookup fails so DB outages don't spam queries. */
+    private static final long OFFLINE_ERROR_BACKOFF_MILLIS = 10_000L;
     /** A stale entry is only kept (and served while refreshing) this long; beyond it, it is evicted by the sweep. */
     private static final long OFFLINE_CACHE_MAX_AGE_MILLIS = 10 * 60_000L;
     private static final int OFFLINE_CACHE_MAX_ENTRIES = 2_048;
     private static final long OFFLINE_CACHE_SWEEP_EVERY = 200L;
+    private static final Logger LOGGER = Logger.getLogger("FlectoneGrowth");
 
     private final FlectoneGrowthCore core;
     private final Scheduler scheduler;
+    private final File statsDir;
     private final Map<UUID, CachedOfflineProfile> offlineCache = new ConcurrentHashMap<>();
     private final Set<UUID> offlineLoadsInFlight = ConcurrentHashMap.newKeySet();
+    private final Map<UUID, Long> offlineErrorBackoffUntil = new ConcurrentHashMap<>();
     private final AtomicLong offlineCacheWritesSinceSweep = new AtomicLong();
+    private final AtomicLong cacheGeneration = new AtomicLong();
+
+    public PlaceholderAPIHook(FlectoneGrowthCore core, Scheduler scheduler) {
+        this(core, scheduler, MigrateCommand.primaryStatsDir());
+    }
+
+    PlaceholderAPIHook(FlectoneGrowthCore core, Scheduler scheduler, File statsDir) {
+        this.core = core;
+        this.scheduler = scheduler;
+        this.statsDir = statsDir;
+    }
 
     private record CachedOfflineProfile(OfflineProfile profile, long fetchedAtMillis) {}
 
@@ -107,10 +119,13 @@ public final class PlaceholderAPIHook extends PlaceholderExpansion {
             };
         }
 
-        if (offlinePlayer instanceof Player player && player.isOnline()) {
-            String locale = FlectoneGrowthMessages.resolveLocale(core, player);
-            OfflineProfile snapshot = engine.snapshotOnline(player.getUniqueId());
-            if (snapshot == null) return "";
+        UUID uuid = offlinePlayer.getUniqueId();
+        // Check in-memory online snapshot first so even a CraftOfflinePlayer handle for a
+        // currently-online player gets instant, thread-safe live data (and never touches
+        // Bukkit Player methods off-thread).
+        OfflineProfile snapshot = engine.snapshotOnline(uuid);
+        if (snapshot != null) {
+            String locale = core.messages().resolveLocale(engine.clientLocaleOf(uuid));
             return resolveProfile(engine, snapshot, key, locale);
         }
         // The subject has no connection of their own to read a client locale from - PAPI
@@ -120,7 +135,14 @@ public final class PlaceholderAPIHook extends PlaceholderExpansion {
     }
 
     public void clearCache() {
+        cacheGeneration.incrementAndGet();
         offlineCache.clear();
+        offlineErrorBackoffUntil.clear();
+    }
+
+    public void shutdown() {
+        clearCache();
+        offlineLoadsInFlight.clear();
     }
 
     private String resolveProfile(GrowthEngine engine, OfflineProfile profile, String key, String locale) {
@@ -169,14 +191,32 @@ public final class PlaceholderAPIHook extends PlaceholderExpansion {
     }
 
     private void refreshOfflineAsync(GrowthEngine engine, UUID uuid) {
+        long nowCheck = System.currentTimeMillis();
+        Long backoffUntil = offlineErrorBackoffUntil.get(uuid);
+        if (backoffUntil != null && nowCheck < backoffUntil) return;
+
         if (!offlineLoadsInFlight.add(uuid)) return;
+        long generation = cacheGeneration.get();
         try {
             scheduler.runAsync(() -> {
                 try {
                     OfflineProfile profile = engine.loadOffline(uuid);
+                    if (!core.config().networkSyncEnabled() && profile.playedSeconds() == 0L) {
+                        long vanillaSeconds = MigrateCommand.readOfflinePlaytimeSeconds(statsDir, uuid);
+                        if (vanillaSeconds > 0L) {
+                            profile = new OfflineProfile(profile.gender(), profile.customScale(),
+                                    profile.targetGrowthSeconds(), vanillaSeconds);
+                        }
+                    }
                     long now = System.currentTimeMillis();
-                    offlineCache.put(uuid, new CachedOfflineProfile(profile, now));
-                    sweepIfDue(now);
+                    offlineErrorBackoffUntil.remove(uuid);
+                    if (cacheGeneration.get() == generation) {
+                        offlineCache.put(uuid, new CachedOfflineProfile(profile, now));
+                        sweepIfDue(now);
+                    }
+                } catch (RuntimeException e) {
+                    offlineErrorBackoffUntil.put(uuid, System.currentTimeMillis() + OFFLINE_ERROR_BACKOFF_MILLIS);
+                    PluginLog.warn(LOGGER, "PlaceholderAPI offline lookup", e);
                 } finally {
                     offlineLoadsInFlight.remove(uuid);
                 }

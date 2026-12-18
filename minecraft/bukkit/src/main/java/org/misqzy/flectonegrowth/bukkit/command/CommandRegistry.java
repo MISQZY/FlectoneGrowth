@@ -64,7 +64,7 @@ public final class CommandRegistry {
         }
 
         manager.parserRegistry().registerSuggestionProvider("height-values",
-                SuggestionProvider.blockingStrings((context, input) -> heightSuggestions(core, context.sender())));
+                SuggestionProvider.blockingStrings((context, input) -> heightSuggestions(core, context)));
         manager.parserRegistry().registerSuggestionProvider("gender-types",
                 SuggestionProvider.blockingStrings((context, input) -> genderSuggestions(core)));
         manager.parserRegistry().registerSuggestionProvider("online-players",
@@ -162,19 +162,27 @@ public final class CommandRegistry {
                 .collect(Collectors.joining(" "));
     }
 
-    private static List<String> heightSuggestions(FlectoneGrowthCore core, CommandSender sender) {
+    private static List<String> heightSuggestions(FlectoneGrowthCore core,
+                                                  org.incendo.cloud.context.CommandContext<CommandSender> context) {
         GrowthEngine engine = core.growthEngine();
         double min = engine.minScale();
-        double max = (sender instanceof Player player)
-                ? engine.maxScaleFor(new BukkitPlayerAdapter(player))
+
+        // For `/height set <target> <value>`, compute suggestions against the target's gender cap rather than sender's.
+        Player subject = context.optional("target")
+                .filter(Player.class::isInstance)
+                .map(Player.class::cast)
+                .orElse(context.sender() instanceof Player p ? p : null);
+
+        double max = subject != null
+                ? engine.maxScaleFor(new BukkitPlayerAdapter(subject))
                 : engine.maxScaleFor(core.genderRegistry().getDefault());
 
-        List<String> values = new ArrayList<>();
+        java.util.Set<String> unique = new java.util.LinkedHashSet<>();
         double step = (max - min) / HEIGHT_SUGGESTION_STEPS;
         for (int i = 0; i <= HEIGHT_SUGGESTION_STEPS; i++) {
-            values.add(ScaleMath.formatValue(min + step * i));
+            unique.add(ScaleMath.formatValue(min + step * i));
         }
-        return values;
+        return new ArrayList<>(unique);
     }
 
     private static List<String> onlinePlayerSuggestions() {

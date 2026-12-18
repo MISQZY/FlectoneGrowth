@@ -206,6 +206,7 @@ public final class FlectoneGrowthPlugin extends JavaPlugin {
                     ConfigView newIntegrationsConfig = loadConfig("integrations.yml");
                     core.reload(new ConfigBundle(mainConfig, loadConfig("gender.yml"), loadAllMessages(), newIntegrationsConfig,
                             () -> FlectonePulseColorResolver.resolveDefaultColors(newIntegrationsConfig)));
+                    if (!isEnabled()) return;
                     this.integrationsConfig = newIntegrationsConfig;
                     FlectonePulseHealthCheck.logSummary(this, newIntegrationsConfig, serverId);
                 } catch (RuntimeException e) {
@@ -216,8 +217,10 @@ public final class FlectoneGrowthPlugin extends JavaPlugin {
             }
 
             scheduler.runSync(() -> {
+                if (!isEnabled()) return;
                 GrowthBlockCache.clear();
                 syncPlaceholderRegistration();
+                if (updateNotifier != null) updateNotifier.checkAsync();
                 if (ticker != null) ticker.restart();
 
                 List<PlatformPlayer> online = Bukkit.getOnlinePlayers().stream()

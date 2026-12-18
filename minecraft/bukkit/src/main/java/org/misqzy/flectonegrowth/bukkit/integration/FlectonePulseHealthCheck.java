@@ -1,10 +1,9 @@
 package org.misqzy.flectonegrowth.bukkit.integration;
 
-import net.flectone.pulse.dispatcher.MessageDispatcher;
 import net.flectone.pulse.file.FileFacade;
-import net.flectone.pulse.service.FPlayerService;
 import org.bukkit.Bukkit;
 import org.bukkit.plugin.java.JavaPlugin;
+import org.misqzy.flectonegrowth.bukkit.config.ServerIdProvisioner;
 import org.misqzy.flectonegrowth.common.config.ConfigView;
 
 import java.util.logging.Level;
@@ -89,11 +88,11 @@ public final class FlectonePulseHealthCheck {
         } else {
             String serverId = null;
             try {
-                serverId = FlectonePulseServerIdResolver.Read.serverId();
+                serverId = ServerIdProvisioner.sanitize(FlectonePulseServerIdResolver.Read.serverId());
             } catch (RuntimeException | LinkageError ignored) {
                 // reported as "own" below
             }
-            if (serverId == null || serverId.isBlank()) {
+            if (serverId == null || serverId.isEmpty()) {
                 line.append("own");
             } else if (activeServerId != null && !activeServerId.equals(serverId)) {
                 line.append('"').append(serverId).append("\" (restart needed; active: \"").append(activeServerId).append("\")");
@@ -126,11 +125,6 @@ public final class FlectonePulseHealthCheck {
 
         static boolean reachable() {
             return FlectonePulseAccess.tryGet(FileFacade.class) != null;
-        }
-
-        static boolean dispatchReady() {
-            return FlectonePulseAccess.tryGet(FPlayerService.class) != null
-                    && FlectonePulseAccess.tryGet(MessageDispatcher.class) != null;
         }
     }
 }

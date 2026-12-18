@@ -90,13 +90,16 @@ public final class BukkitPlayerAdapter implements PlatformPlayer {
     @Override
     public boolean isGrowthBlocked() {
         Location loc = player.getLocation();
-        int bx = loc.getBlockX(), by = loc.getBlockY(), bz = loc.getBlockZ();
+        // Quantize to 0.1-block cells so sub-block steps out from under an overhang/stair re-scan.
+        int qx = (int) Math.floor(loc.getX() * 10.0);
+        int qy = (int) Math.floor(loc.getY() * 10.0);
+        int qz = (int) Math.floor(loc.getZ() * 10.0);
         World world = player.getWorld();
         BoundingBox currentBox = player.getBoundingBox();
         int widthCentis = (int) Math.round(currentBox.getWidthX() * 100.0);
         int heightCentis = (int) Math.round(currentBox.getHeight() * 100.0);
 
-        return GrowthBlockCache.compute(player.getUniqueId(), world.getUID(), bx, by, bz,
+        return GrowthBlockCache.compute(player.getUniqueId(), world.getUID(), qx, qy, qz,
                 widthCentis, heightCentis, () -> scanForCollisions(world, currentBox));
     }
 
@@ -104,25 +107,38 @@ public final class BukkitPlayerAdapter implements PlatformPlayer {
      * Checks whether growing slightly would clip into a ceiling above the player
      * OR squeeze the player between opposing walls (-X/+X or -Z/+Z), without
      * falsely pausing growth when standing next to a single wall, fence, or chest.
+     *
+     * <p>Probes strictly the newly claimed headroom/side volumes rather than
+     * excluding boxes overlapping {@code currentBox}, so blocks the player already
+     * partially clips into still block further growth instead of suffocating them.</p>
      */
     static boolean scanForCollisions(World world, BoundingBox currentBox) {
-        // 1. Ceiling headroom check (upward only).
-        BoundingBox ceilingProbe = currentBox.clone().expand(0.0, 0.0, 0.0, 0.0, 0.15, 0.0);
-        if (overlapsAnySolid(world, ceilingProbe, currentBox)) return true;
+        double eps = 1e-4;
+        double minX = currentBox.getMinX(), maxX = currentBox.getMaxX();
+        double minY = currentBox.getMinY(), maxY = currentBox.getMaxY();
+        double minZ = currentBox.getMinZ(), maxZ = currentBox.getMaxZ();
 
-        // 2. Opposing-wall squeeze check: only blocked if BOTH opposite sides collide.
-        BoundingBox negX = currentBox.clone().expand(0.05, 0.0, 0.0, 0.0, 0.0, 0.0);
-        BoundingBox posX = currentBox.clone().expand(0.0, 0.0, 0.0, 0.05, 0.0, 0.0);
-        if (overlapsAnySolid(world, negX, currentBox) && overlapsAnySolid(world, posX, currentBox)) {
+        // 1. Ceiling headroom check (strictly above currentBox top).
+        BoundingBox ceilingProbe = new BoundingBox(minX + eps, maxY, minZ + eps, maxX - eps, maxY + 0.15, maxZ - eps);
+        if (overlapsAnySolid(world, ceilingProbe)) return true;
+
+        // 2. Opposing-wall squeeze check (strictly outside currentBox sides, slightly above floor).
+        double sideMinY = minY + Math.min(0.05, Math.max(0.0, (maxY - minY) * 0.25));
+        double sideMaxY = maxY - eps;
+        if (sideMaxY <= sideMinY) return false;
+
+        BoundingBox negX = new BoundingBox(minX - 0.05, sideMinY, minZ + eps, minX, sideMaxY, maxZ - eps);
+        BoundingBox posX = new BoundingBox(maxX, sideMinY, minZ + eps, maxX + 0.05, sideMaxY, maxZ - eps);
+        if (overlapsAnySolid(world, negX) && overlapsAnySolid(world, posX)) {
             return true;
         }
 
-        BoundingBox negZ = currentBox.clone().expand(0.0, 0.0, 0.05, 0.0, 0.0, 0.0);
-        BoundingBox posZ = currentBox.clone().expand(0.0, 0.0, 0.0, 0.0, 0.0, 0.05);
-        return overlapsAnySolid(world, negZ, currentBox) && overlapsAnySolid(world, posZ, currentBox);
+        BoundingBox negZ = new BoundingBox(minX + eps, sideMinY, minZ - 0.05, maxX - eps, sideMaxY, minZ);
+        BoundingBox posZ = new BoundingBox(minX + eps, sideMinY, maxZ, maxX - eps, sideMaxY, maxZ + 0.05);
+        return overlapsAnySolid(world, negZ) && overlapsAnySolid(world, posZ);
     }
 
-    private static boolean overlapsAnySolid(World world, BoundingBox probe, BoundingBox currentBox) {
+    private static boolean overlapsAnySolid(World world, BoundingBox probe) {
         int minX = (int) Math.floor(probe.getMinX());
         int maxX = (int) Math.floor(probe.getMaxX());
         int minY = (int) Math.floor(probe.getMinY());
@@ -139,7 +155,7 @@ public final class BukkitPlayerAdapter implements PlatformPlayer {
                     var shape = block.getCollisionShape();
                     for (BoundingBox box : shape.getBoundingBoxes()) {
                         BoundingBox shifted = box.clone().shift(x, y, z);
-                        if (shifted.overlaps(probe) && !shifted.overlaps(currentBox)) {
+                        if (shifted.overlaps(probe)) {
                             return true;
                         }
                     }

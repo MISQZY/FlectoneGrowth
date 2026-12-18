@@ -8,6 +8,7 @@ import org.misqzy.flectonegrowth.common.platform.Scheduler;
 import org.misqzy.flectonegrowth.common.update.UpdateChecker;
 
 import java.util.Map;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.logging.Logger;
 
 /**
@@ -30,6 +31,7 @@ public final class UpdateNotifier extends Notifier {
     private final Scheduler scheduler;
     private final Logger logger;
 
+    private final AtomicBoolean checkStarted = new AtomicBoolean(false);
     private volatile String availableVersion;
 
     public UpdateNotifier(FlectoneGrowthCore core, Scheduler scheduler, Logger logger) {
@@ -49,7 +51,7 @@ public final class UpdateNotifier extends Notifier {
     }
 
     public void checkAsync() {
-        if (!enabled()) return;
+        if (!enabled() || !checkStarted.compareAndSet(false, true)) return;
 
         scheduler.runAsync(() ->
                 UpdateChecker.latestVersionIfNewer(REPO_OWNER, REPO_NAME, BuildVersion.VERSION, logger)

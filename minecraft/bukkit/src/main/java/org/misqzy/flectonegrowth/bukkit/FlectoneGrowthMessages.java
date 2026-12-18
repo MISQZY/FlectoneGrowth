@@ -44,6 +44,7 @@ public final class FlectoneGrowthMessages {
     }
 
     public static void send(FlectoneGrowthCore core, CommandSender sender, String key, Map<String, Object> placeholders) {
+        if (sender == null || (sender instanceof Player p && !p.isOnline())) return;
         Messages messages = core.messages();
 
         if (sender instanceof Player player) {
@@ -82,7 +83,7 @@ public final class FlectoneGrowthMessages {
      * already applies to its own update notice.</p>
      */
     public static void sendLines(FlectoneGrowthCore core, CommandSender sender, List<Line> lines) {
-        if (lines.isEmpty()) return;
+        if (lines.isEmpty() || sender == null || (sender instanceof Player p && !p.isOnline())) return;
         Messages messages = core.messages();
         String locale = sender instanceof Player player ? clientLocale(messages, player) : null;
 
@@ -108,14 +109,9 @@ public final class FlectoneGrowthMessages {
         return sender instanceof Player player ? clientLocale(core.messages(), player) : null;
     }
 
-    /** {@code player}'s client locale's language segment (e.g. {@code "ru_ru"} -> {@code "ru"}) if a matching translation file is loaded, else config.yml's configured default. */
+    /** Resolves {@code player}'s client locale (exact full code first, e.g. {@code "zh_cn"}, then language prefix). */
     private static String clientLocale(Messages messages, Player player) {
-        String raw = player.getLocale();
-        if (raw == null || raw.isBlank()) return null;
-
-        int separator = raw.indexOf('_');
-        String language = (separator > 0 ? raw.substring(0, separator) : raw).toLowerCase(Locale.ROOT);
-        return messages.hasLocale(language) ? language : null;
+        return messages.resolveLocale(player.getLocale());
     }
 
     /**
