@@ -19,6 +19,12 @@ import java.util.HashMap;
 import java.util.Locale;
 import java.util.Map;
 import java.util.UUID;
+import java.util.concurrent.Executors;
+import java.util.concurrent.RejectedExecutionException;
+import java.util.concurrent.ScheduledExecutorService;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.locks.ReadWriteLock;
 import java.util.concurrent.locks.ReentrantReadWriteLock;
 import java.util.logging.Logger;
@@ -26,24 +32,47 @@ import java.util.logging.Logger;
 /**
  * Flat-file storage using plain SnakeYAML (no Bukkit {@code FileConfiguration}
  * dependency), so it can run unmodified on any platform module.
+ *
+ * <p>Individual mutations update the in-memory tree under a short write lock and
+ * coalesce disk writes through a single daemon flush thread (default 2 seconds)
+ * so bursts of joins, checkpoints, or commands do not serialize and {@code fsync}
+ * the entire file on every call. Disk I/O runs on a snapshot taken under a short
+ * read lock without holding the write lock, and {@link #close()} performs a
+ * final synchronous {@link #flush()} before shutting down.</p>
  */
 public final class YamlStorage implements Storage {
 
     /** 50 MB code-point limit so large servers don't crash on SnakeYAML's 3 MB default. */
     private static final int MAX_YAML_CODE_POINTS = 50 * 1024 * 1024;
+    /** Default debounce window for coalescing rapid in-memory mutations onto disk. */
+    static final long DEFAULT_FLUSH_DELAY_MILLIS = 2_000L;
 
     private final Logger logger;
     private final File file;
+    private final long flushDelayMillis;
     private final ReadWriteLock lock = new ReentrantReadWriteLock();
+    /** Serializes disk writes and SnakeYAML dump access; never acquired while holding {@link #lock}. */
+    private final Object ioLock = new Object();
     private final Yaml yaml;
+
+    private final AtomicBoolean dirty = new AtomicBoolean(false);
+    private final AtomicBoolean flushScheduled = new AtomicBoolean(false);
+    private final AtomicLong persistCount = new AtomicLong();
+    private volatile boolean closed;
+    private volatile ScheduledExecutorService flushExecutor;
 
     private Map<String, Object> root = new HashMap<>();
     /** O(1) lowercase username -> UUID index, always mutated/read under {@link #lock}. */
     private final Map<String, UUID> usernameIndex = new HashMap<>();
 
     public YamlStorage(Logger logger, File dataFolder) {
+        this(logger, dataFolder, DEFAULT_FLUSH_DELAY_MILLIS);
+    }
+
+    YamlStorage(Logger logger, File dataFolder, long flushDelayMillis) {
         this.logger = logger;
         this.file = new File(new File(dataFolder, "data"), "player_data.yml");
+        this.flushDelayMillis = Math.max(0L, flushDelayMillis);
 
         LoaderOptions loaderOptions = new LoaderOptions();
         loaderOptions.setCodePointLimit(MAX_YAML_CODE_POINTS);
@@ -125,7 +154,121 @@ public final class YamlStorage implements Storage {
 
     @Override public StorageType type() { return StorageType.YAML; }
 
-    @Override public void close() { /* flat file - nothing to close */ }
+    /**
+     * Persists any pending in-memory mutations immediately via {@link AtomicFiles#writeUtf8}.
+     * Safe to call from any thread; never holds {@link #lock} during disk I/O.
+     */
+    public boolean flush() {
+        synchronized (ioLock) {
+            // Clear flushScheduled BEFORE checking dirty so a concurrent markDirty()
+            // that sets dirty=true after our CAS is guaranteed to schedule a follow-up.
+            flushScheduled.set(false);
+            if (!dirty.compareAndSet(true, false)) {
+                return true;
+            }
+            Map<String, Object> snapshot;
+            lock.readLock().lock();
+            try {
+                snapshot = deepCopyRootLocked();
+            } finally {
+                lock.readLock().unlock();
+            }
+            try {
+                AtomicFiles.writeUtf8(file.toPath(), writer -> yaml.dump(snapshot, writer));
+                persistCount.incrementAndGet();
+                return true;
+            } catch (IOException e) {
+                dirty.set(true);
+                PluginLog.error(logger, "YAML flush", e);
+                return false;
+            }
+        }
+    }
+
+    long persistCount() {
+        return persistCount.get();
+    }
+
+    @Override
+    public void close() {
+        closed = true;
+        ScheduledExecutorService exec = flushExecutor;
+        if (exec != null) {
+            exec.shutdown();
+            try {
+                if (!exec.awaitTermination(5, TimeUnit.SECONDS)) {
+                    exec.shutdownNow();
+                }
+            } catch (InterruptedException e) {
+                exec.shutdownNow();
+                Thread.currentThread().interrupt();
+            }
+        }
+        // Final synchronous flush so no debounced mutation is ever lost on shutdown/reload.
+        while (dirty.get()) {
+            if (!flush()) break;
+        }
+    }
+
+    /** Schedules a debounced flush (or flushes synchronously when debounce is disabled or storage is closed). */
+    private boolean scheduleOrFlush() {
+        if (flushDelayMillis <= 0L || closed) {
+            return flush();
+        }
+        if (!flushScheduled.compareAndSet(false, true)) {
+            return true;
+        }
+        ScheduledExecutorService exec = ensureFlushExecutor();
+        try {
+            exec.schedule(this::flush, flushDelayMillis, TimeUnit.MILLISECONDS);
+            return true;
+        } catch (RejectedExecutionException ignored) {
+            flushScheduled.set(false);
+            return flush();
+        }
+    }
+
+    private ScheduledExecutorService ensureFlushExecutor() {
+        ScheduledExecutorService exec = flushExecutor;
+        if (exec != null) return exec;
+        synchronized (this) {
+            exec = flushExecutor;
+            if (exec != null) return exec;
+            exec = Executors.newSingleThreadScheduledExecutor(r -> {
+                Thread t = new Thread(r, "FlectoneGrowth-YamlFlush");
+                t.setDaemon(true);
+                return t;
+            });
+            flushExecutor = exec;
+            return exec;
+        }
+    }
+
+    /** Deep-copies the 2-level section/entry tree under {@link ReadWriteLock#readLock()} for lock-free disk dumping. */
+    private Map<String, Object> deepCopyRootLocked() {
+        Map<String, Object> rootCopy = new HashMap<>(root.size() * 2 + 1);
+        for (Map.Entry<String, Object> sectionEntry : root.entrySet()) {
+            Object val = sectionEntry.getValue();
+            if (val instanceof Map<?, ?> sectionMap) {
+                Map<String, Object> sectionCopy = new HashMap<>(sectionMap.size() * 2 + 1);
+                for (Map.Entry<?, ?> item : sectionMap.entrySet()) {
+                    String k = String.valueOf(item.getKey());
+                    Object itemVal = item.getValue();
+                    if (itemVal instanceof Map<?, ?> leafMap) {
+                        Map<String, Object> leafCopy = new HashMap<>(leafMap.size() * 2 + 1);
+                        leafMap.forEach((lk, lv) -> leafCopy.put(String.valueOf(lk), lv));
+                        sectionCopy.put(k, leafCopy);
+                    } else {
+                        sectionCopy.put(k, itemVal);
+                    }
+                }
+                rootCopy.put(sectionEntry.getKey(), sectionCopy);
+            } else {
+                rootCopy.put(sectionEntry.getKey(), val);
+            }
+        }
+        return rootCopy;
+    }
 
     @SuppressWarnings("unchecked")
     private Map<String, Object> sectionForWrite(String name) {
@@ -143,19 +286,6 @@ public final class YamlStorage implements Storage {
     private Map<String, Object> sectionOrNull(String name) {
         Object existing = root.get(name);
         return existing instanceof Map<?, ?> m ? (Map<String, Object>) m : null;
-    }
-
-    /**
-     * Writes to a sibling temp file, fsyncs to disk, and moves over {@link #file}
-     * via {@link AtomicFiles#writeUtf8}.
-     */
-    private void persist() throws IOException {
-        AtomicFiles.writeUtf8(file.toPath(), writer -> yaml.dump(root, writer));
-    }
-
-    private static void restoreEntry(Map<String, Object> section, String key, Object previous) {
-        if (previous == null) section.remove(key);
-        else section.put(key, previous);
     }
 
     // -----------------------------------------------------------------------
@@ -204,29 +334,20 @@ public final class YamlStorage implements Storage {
         lock.writeLock().lock();
         try {
             Map<String, Object> scales = sectionForWrite("scales");
-            String key = uuid.toString();
-            Object previous = scales.get(key);
             Map<String, Object> entry = newEntry();
             entry.put("value", scale);
             entry.put("valid", true);
-            scales.put(key, entry);
-            try {
-                persist();
-            } catch (IOException e) {
-                restoreEntry(scales, key, previous);
-                throw e;
-            }
-            return true;
-        } catch (IOException e) {
-            PluginLog.error(logger, "YAML setCustomScale", e);
-            return false;
+            scales.put(uuid.toString(), entry);
+            dirty.set(true);
         } finally {
             lock.writeLock().unlock();
         }
+        return scheduleOrFlush();
     }
 
     @Override
     public boolean removeCustomScale(UUID uuid) {
+        boolean changed = false;
         lock.writeLock().lock();
         try {
             Map<String, Object> scales = sectionForWrite("scales");
@@ -236,20 +357,13 @@ public final class YamlStorage implements Storage {
             Map<String, Object> updated = new HashMap<>();
             existing.forEach((k, v) -> updated.put(String.valueOf(k), v));
             updated.put("valid", false);
-            Object previous = scales.put(key, updated);
-            try {
-                persist();
-            } catch (IOException e) {
-                restoreEntry(scales, key, previous);
-                throw e;
-            }
-            return true;
-        } catch (IOException e) {
-            PluginLog.error(logger, "YAML removeCustomScale", e);
-            return false;
+            scales.put(key, updated);
+            dirty.set(true);
+            changed = true;
         } finally {
             lock.writeLock().unlock();
         }
+        return !changed || scheduleOrFlush();
     }
 
     // -----------------------------------------------------------------------
@@ -280,25 +394,15 @@ public final class YamlStorage implements Storage {
         lock.writeLock().lock();
         try {
             Map<String, Object> genders = sectionForWrite("genders");
-            String key = uuid.toString();
-            Object previous = genders.get(key);
             Map<String, Object> entry = newEntry();
             entry.put("value", safeGender);
             entry.put("valid", true);
-            genders.put(key, entry);
-            try {
-                persist();
-            } catch (IOException e) {
-                restoreEntry(genders, key, previous);
-                throw e;
-            }
-            return true;
-        } catch (IOException e) {
-            PluginLog.error(logger, "YAML setGenderKey", e);
-            return false;
+            genders.put(uuid.toString(), entry);
+            dirty.set(true);
         } finally {
             lock.writeLock().unlock();
         }
+        return scheduleOrFlush();
     }
 
     // -----------------------------------------------------------------------
@@ -327,25 +431,15 @@ public final class YamlStorage implements Storage {
         lock.writeLock().lock();
         try {
             Map<String, Object> times = sectionForWrite("growth-times");
-            String key = uuid.toString();
-            Object previous = times.get(key);
             Map<String, Object> entry = newEntry();
             entry.put("value", seconds);
             entry.put("valid", true);
-            times.put(key, entry);
-            try {
-                persist();
-            } catch (IOException e) {
-                restoreEntry(times, key, previous);
-                throw e;
-            }
-            return true;
-        } catch (IOException e) {
-            PluginLog.error(logger, "YAML setGrowthTimeSeconds", e);
-            return false;
+            times.put(uuid.toString(), entry);
+            dirty.set(true);
         } finally {
             lock.writeLock().unlock();
         }
+        return scheduleOrFlush();
     }
 
     // -----------------------------------------------------------------------
@@ -375,7 +469,6 @@ public final class YamlStorage implements Storage {
             Map<String, Object> playtimes = sectionForWrite("playtimes");
             String key = playtimeKey(uuid, server);
             Map<?, ?> existing = entry(playtimes, key);
-            Object previous = playtimes.get(key);
 
             Map<String, Object> entry = newEntry();
             entry.put("first", existing != null ? longOf(existing, "first") : nowEpochSeconds);
@@ -383,31 +476,23 @@ public final class YamlStorage implements Storage {
             entry.put("total", existing != null ? longOf(existing, "total") : 0L);
             entry.put("sessions", existing != null ? (int) longOf(existing, "sessions") + 1 : 1);
             playtimes.put(key, entry);
-            try {
-                persist();
-            } catch (IOException e) {
-                restoreEntry(playtimes, key, previous);
-                throw e;
-            }
-            return true;
-        } catch (IOException e) {
-            PluginLog.error(logger, "YAML recordJoin", e);
-            return false;
+            dirty.set(true);
         } finally {
             lock.writeLock().unlock();
         }
+        return scheduleOrFlush();
     }
 
     @Override
     public boolean checkpointPlayTime(UUID uuid, String server, long deltaSeconds, long nowEpochSeconds) {
         long safeDelta = Math.max(0L, deltaSeconds);
+        boolean changed = false;
         lock.writeLock().lock();
         try {
             Map<String, Object> playtimes = sectionForWrite("playtimes");
             String key = playtimeKey(uuid, server);
             Map<?, ?> existing = entry(playtimes, key);
             if (existing == null) return true; // mirror SQL UPDATE-only semantics
-            Object previous = playtimes.get(key);
 
             Map<String, Object> entry = newEntry();
             entry.put("first", longOf(existing, "first"));
@@ -415,19 +500,12 @@ public final class YamlStorage implements Storage {
             entry.put("total", longOf(existing, "total") + safeDelta);
             entry.put("sessions", (int) longOf(existing, "sessions"));
             playtimes.put(key, entry);
-            try {
-                persist();
-            } catch (IOException e) {
-                restoreEntry(playtimes, key, previous);
-                throw e;
-            }
-            return true;
-        } catch (IOException e) {
-            PluginLog.error(logger, "YAML checkpointPlayTime", e);
-            return false;
+            dirty.set(true);
+            changed = true;
         } finally {
             lock.writeLock().unlock();
         }
+        return !changed || scheduleOrFlush();
     }
 
     @Override
@@ -438,7 +516,6 @@ public final class YamlStorage implements Storage {
             Map<String, Object> playtimes = sectionForWrite("playtimes");
             String key = playtimeKey(uuid, server);
             Map<?, ?> existing = entry(playtimes, key);
-            Object previous = playtimes.get(key);
 
             Map<String, Object> entry = newEntry();
             entry.put("first", existing != null ? longOf(existing, "first") : nowEpochSeconds);
@@ -446,33 +523,23 @@ public final class YamlStorage implements Storage {
             entry.put("total", (existing != null ? longOf(existing, "total") : 0L) + secondsToAdd);
             entry.put("sessions", existing != null ? (int) longOf(existing, "sessions") : 0);
             playtimes.put(key, entry);
-            try {
-                persist();
-            } catch (IOException e) {
-                restoreEntry(playtimes, key, previous);
-                throw e;
-            }
-            return true;
-        } catch (IOException e) {
-            PluginLog.error(logger, "YAML addPlayTime", e);
-            return false;
+            dirty.set(true);
         } finally {
             lock.writeLock().unlock();
         }
+        return scheduleOrFlush();
     }
 
     @Override
     public int mergePlayTimeBatch(Map<UUID, Long> secondsByUuid, Map<UUID, String> namesByUuid,
                                   String server, long nowEpochSeconds) {
         if (secondsByUuid == null || secondsByUuid.isEmpty()) return 0;
+        int persisted = 0;
         lock.writeLock().lock();
         try {
             Map<String, Object> playtimes = sectionForWrite("playtimes");
             Map<String, Object> players = sectionForWrite("players");
-            Map<String, Object> prevPlaytimes = new HashMap<>(playtimes);
-            Map<String, Object> prevPlayers = new HashMap<>(players);
 
-            int persisted = 0;
             for (Map.Entry<UUID, Long> item : secondsByUuid.entrySet()) {
                 Long rawSec = item.getValue();
                 if (rawSec == null || rawSec <= 0L) continue;
@@ -501,22 +568,13 @@ public final class YamlStorage implements Storage {
                 persisted++;
             }
             if (persisted == 0) return 0;
-            try {
-                persist();
-                rebuildUsernameIndex();
-                return persisted;
-            } catch (IOException e) {
-                root.put("playtimes", prevPlaytimes);
-                root.put("players", prevPlayers);
-                rebuildUsernameIndex();
-                throw e;
-            }
-        } catch (IOException e) {
-            PluginLog.error(logger, "YAML mergePlayTimeBatch", e);
-            return 0;
+            rebuildUsernameIndex();
+            dirty.set(true);
         } finally {
             lock.writeLock().unlock();
         }
+        // Bulk migration flushes immediately so large imports are durable as soon as the command finishes.
+        return flush() ? persisted : 0;
     }
 
     private void clearStaleUsernameOwner(Map<String, Object> players, UUID newOwner, String username) {
@@ -541,6 +599,7 @@ public final class YamlStorage implements Storage {
     public boolean upsertUsername(UUID uuid, String username) {
         String safeName = BaseSqlStorage.sanitizeUsername(username);
         if (safeName == null) return false;
+        boolean changed = false;
         lock.writeLock().lock();
         try {
             Map<String, Object> players = sectionForWrite("players");
@@ -552,6 +611,13 @@ public final class YamlStorage implements Storage {
             Object previousOwnerEntry = previousOwnerKey != null ? players.get(previousOwnerKey) : null;
             Object previousSelfEntry = players.get(key);
 
+            // Skip redundant disk flush when the exact same username is already recorded for this UUID.
+            if (previousOwnerKey == null
+                    && previousSelfEntry instanceof Map<?, ?> selfMap
+                    && safeName.equals(selfMap.get("username"))) {
+                return true;
+            }
+
             if (previousOwnerKey != null && previousOwnerEntry instanceof Map<?, ?> other) {
                 Map<String, Object> copy = new HashMap<>();
                 other.forEach((ok, ov) -> copy.put(String.valueOf(ok), ov));
@@ -562,26 +628,18 @@ public final class YamlStorage implements Storage {
             Map<String, Object> entry = newEntry();
             entry.put("username", safeName);
             players.put(key, entry);
-            try {
-                persist();
-            } catch (IOException e) {
-                restoreEntry(players, key, previousSelfEntry);
-                if (previousOwnerKey != null) restoreEntry(players, previousOwnerKey, previousOwnerEntry);
-                throw e;
-            }
 
             if (previousSelfEntry instanceof Map<?, ?> selfMap && selfMap.get("username") != null) {
                 String oldSelfName = String.valueOf(selfMap.get("username")).toLowerCase(Locale.ROOT);
                 usernameIndex.remove(oldSelfName, uuid);
             }
             usernameIndex.put(lower, uuid);
-            return true;
-        } catch (IOException e) {
-            PluginLog.error(logger, "YAML upsertUsername", e);
-            return false;
+            dirty.set(true);
+            changed = true;
         } finally {
             lock.writeLock().unlock();
         }
+        return !changed || scheduleOrFlush();
     }
 
     @Override
