@@ -165,7 +165,7 @@ class GrowthEngineAuditTest {
                 @Override public boolean recordJoin(UUID uuid, String server, long now) { return backing.recordJoin(uuid, server, now); }
                 @Override public boolean checkpointPlayTime(UUID uuid, String server, long d, long now) { return backing.checkpointPlayTime(uuid, server, d, now); }
                 @Override public boolean addPlayTime(UUID uuid, String server, long s, long now) { return backing.addPlayTime(uuid, server, s, now); }
-                @Override public int addPlayTimeBatch(Map<UUID, Long> s, Map<UUID, String> n, String srv, long now) { return backing.addPlayTimeBatch(s, n, srv, now); }
+                @Override public int mergePlayTimeBatch(Map<UUID, Long> s, Map<UUID, String> n, String srv, long now) { return backing.mergePlayTimeBatch(s, n, srv, now); }
                 @Override public boolean upsertUsername(UUID uuid, String u) { return backing.upsertUsername(uuid, u); }
                 @Override public String getUsername(UUID uuid) { return backing.getUsername(uuid); }
                 @Override public UUID findUuidByUsername(String u) { return backing.findUuidByUsername(u); }

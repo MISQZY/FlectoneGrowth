@@ -135,13 +135,27 @@ public final class PlayerProfile {
         return elapsedNanos > 0L ? elapsedNanos / 1_000_000_000L : 0L;
     }
 
-    /** Atomically advances the persisted baseline after a checkpoint or batch playtime addition. */
+    /** Atomically advances the persisted baseline after a checkpoint or playtime addition. */
     public void addPersistedPlayTime(long deltaSeconds) {
         if (deltaSeconds <= 0L) return;
         long nowEpoch = java.time.Instant.now().getEpochSecond();
         playTime.updateAndGet(current -> current != null
                 ? new PlayTime(current.first(), Math.max(current.last(), nowEpoch), current.total() + deltaSeconds, current.sessions())
                 : new PlayTime(nowEpoch, nowEpoch, deltaSeconds, 0));
+    }
+
+    /** Atomically raises the persisted baseline to at least {@code minTotalSeconds} (idempotent migration import). */
+    public void ensureMinPersistedPlayTime(long minTotalSeconds) {
+        if (minTotalSeconds <= 0L) return;
+        long nowEpoch = java.time.Instant.now().getEpochSecond();
+        playTime.updateAndGet(current -> {
+            if (current == null) {
+                return new PlayTime(nowEpoch, nowEpoch, minTotalSeconds, 0);
+            }
+            long merged = Math.max(current.total(), minTotalSeconds);
+            if (merged == current.total()) return current;
+            return new PlayTime(current.first(), Math.max(current.last(), nowEpoch), merged, current.sessions());
+        });
     }
 
     public Double lastAppliedScale() {

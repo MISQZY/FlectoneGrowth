@@ -197,7 +197,7 @@ class GrowthEngineTest {
             @Override public boolean recordJoin(UUID uuid, String server, long nowEpochSeconds) { return false; }
             @Override public boolean checkpointPlayTime(UUID uuid, String server, long deltaSeconds, long nowEpochSeconds) { return false; }
             @Override public boolean addPlayTime(UUID uuid, String server, long secondsToAdd, long nowEpochSeconds) { return false; }
-            @Override public int addPlayTimeBatch(Map<UUID, Long> secondsByUuid, Map<UUID, String> namesByUuid, String server, long nowEpochSeconds) { return 0; }
+            @Override public int mergePlayTimeBatch(Map<UUID, Long> secondsByUuid, Map<UUID, String> namesByUuid, String server, long nowEpochSeconds) { return 0; }
             @Override public boolean upsertUsername(UUID uuid, String username) { return false; }
             @Override public String getUsername(UUID uuid) { return null; }
             @Override public UUID findUuidByUsername(String username) { return null; }

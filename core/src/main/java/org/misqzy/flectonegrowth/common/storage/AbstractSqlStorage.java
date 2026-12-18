@@ -396,8 +396,8 @@ public abstract class AbstractSqlStorage extends BaseSqlStorage {
     }
 
     @Override
-    public int addPlayTimeBatch(Map<UUID, Long> secondsByUuid, Map<UUID, String> namesByUuid,
-                                String server, long nowEpochSeconds) {
+    public int mergePlayTimeBatch(Map<UUID, Long> secondsByUuid, Map<UUID, String> namesByUuid,
+                                  String server, long nowEpochSeconds) {
         if (secondsByUuid == null || secondsByUuid.isEmpty()) return 0;
         String safeServer = sanitizeServer(server);
         int committed = 0;
@@ -407,10 +407,10 @@ public abstract class AbstractSqlStorage extends BaseSqlStorage {
             try (PreparedStatement insertPlayer = conn.prepareStatement(
                     "INSERT INTO " + tables.player() + " (uuid, username) VALUES (?, ?) " +
                             "ON DUPLICATE KEY UPDATE username = COALESCE(username, VALUES(username))");
-                 PreparedStatement addPt = conn.prepareStatement(
+                 PreparedStatement mergePt = conn.prepareStatement(
                          "INSERT INTO " + tables.playtime() + " (player_id, server, first_seen, last_seen, total_seconds, sessions) " +
                                  "SELECT id, ?, ?, ?, ?, 0 FROM " + tables.player() + " WHERE uuid = ? " +
-                                 "ON DUPLICATE KEY UPDATE last_seen = GREATEST(last_seen, VALUES(last_seen)), total_seconds = total_seconds + VALUES(total_seconds)")) {
+                                 "ON DUPLICATE KEY UPDATE last_seen = GREATEST(last_seen, VALUES(last_seen)), total_seconds = GREATEST(total_seconds, VALUES(total_seconds))")) {
                 int batchCount = 0;
                 for (Map.Entry<UUID, Long> entry : secondsByUuid.entrySet()) {
                     Long rawSec = entry.getValue();
@@ -424,17 +424,17 @@ public abstract class AbstractSqlStorage extends BaseSqlStorage {
                     insertPlayer.setString(2, name);
                     insertPlayer.addBatch();
 
-                    addPt.setString(1, safeServer);
-                    addPt.setLong(2, nowEpochSeconds);
-                    addPt.setLong(3, nowEpochSeconds);
-                    addPt.setLong(4, rawSec);
-                    addPt.setString(5, uuidStr);
-                    addPt.addBatch();
+                    mergePt.setString(1, safeServer);
+                    mergePt.setLong(2, nowEpochSeconds);
+                    mergePt.setLong(3, nowEpochSeconds);
+                    mergePt.setLong(4, rawSec);
+                    mergePt.setString(5, uuidStr);
+                    mergePt.addBatch();
 
                     batchCount++;
                     if (batchCount >= 250) {
                         insertPlayer.executeBatch();
-                        addPt.executeBatch();
+                        mergePt.executeBatch();
                         conn.commit();
                         committed += batchCount;
                         batchCount = 0;
@@ -442,19 +442,19 @@ public abstract class AbstractSqlStorage extends BaseSqlStorage {
                 }
                 if (batchCount > 0) {
                     insertPlayer.executeBatch();
-                    addPt.executeBatch();
+                    mergePt.executeBatch();
                     conn.commit();
                     committed += batchCount;
                 }
             } catch (SQLException e) {
                 try { conn.rollback(); } catch (SQLException rb) { e.addSuppressed(rb); }
-                PluginLog.error(logger, storageName() + " addPlayTimeBatch", e);
+                PluginLog.error(logger, storageName() + " mergePlayTimeBatch", e);
                 return committed;
             } finally {
                 try { conn.setAutoCommit(originalAutoCommit); } catch (SQLException ignored) {}
             }
         } catch (SQLException e) {
-            PluginLog.error(logger, storageName() + " addPlayTimeBatch", e);
+            PluginLog.error(logger, storageName() + " mergePlayTimeBatch", e);
             return committed;
         }
         return committed;

@@ -462,8 +462,8 @@ public final class YamlStorage implements Storage {
     }
 
     @Override
-    public int addPlayTimeBatch(Map<UUID, Long> secondsByUuid, Map<UUID, String> namesByUuid,
-                                String server, long nowEpochSeconds) {
+    public int mergePlayTimeBatch(Map<UUID, Long> secondsByUuid, Map<UUID, String> namesByUuid,
+                                  String server, long nowEpochSeconds) {
         if (secondsByUuid == null || secondsByUuid.isEmpty()) return 0;
         lock.writeLock().lock();
         try {
@@ -484,7 +484,7 @@ public final class YamlStorage implements Storage {
                 Map<String, Object> entry = newEntry();
                 entry.put("first", existing != null ? longOf(existing, "first") : nowEpochSeconds);
                 entry.put("last", existing != null ? Math.max(longOf(existing, "last"), nowEpochSeconds) : nowEpochSeconds);
-                entry.put("total", (existing != null ? longOf(existing, "total") : 0L) + rawSec);
+                entry.put("total", Math.max(existing != null ? longOf(existing, "total") : 0L, rawSec));
                 entry.put("sessions", existing != null ? (int) longOf(existing, "sessions") : 0);
                 playtimes.put(key, entry);
 
@@ -512,7 +512,7 @@ public final class YamlStorage implements Storage {
                 throw e;
             }
         } catch (IOException e) {
-            PluginLog.error(logger, "YAML addPlayTimeBatch", e);
+            PluginLog.error(logger, "YAML mergePlayTimeBatch", e);
             return 0;
         } finally {
             lock.writeLock().unlock();

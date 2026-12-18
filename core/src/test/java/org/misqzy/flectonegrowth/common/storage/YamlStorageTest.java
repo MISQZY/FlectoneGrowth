@@ -49,17 +49,21 @@ class YamlStorageTest {
         assertEquals(150L, data.playTime().total());
         assertEquals(1, data.playTime().sessions());
 
-        // Batch add updates existing and inserts new with names.
+        // Idempotent batch merge keeps max(existing, imported) and inserts new rows with names.
         UUID c = UUID.randomUUID();
-        int written = storage.addPlayTimeBatch(Map.of(b, 50L, c, 300L), Map.of(c, "Alex"), "", 2000L);
+        int written = storage.mergePlayTimeBatch(Map.of(b, 50L, c, 300L), Map.of(c, "Alex"), "", 2000L);
         assertEquals(2, written);
+
+        // Running the same migration again never doubles playtime; higher values do raise it.
+        int rerun = storage.mergePlayTimeBatch(Map.of(b, 220L, c, 300L), Map.of(c, "Alex"), "", 2100L);
+        assertEquals(2, rerun);
 
         // Reopen from disk and verify everything persisted cleanly.
         YamlStorage reopened = new YamlStorage(log, tmp.toFile());
         assertTrue(reopened.initialize());
         PlayTime ptB = reopened.getPlayTime(b, "");
         PlayTime ptC = reopened.getPlayTime(c, "");
-        assertEquals(200L, ptB.total());
+        assertEquals(220L, ptB.total());
         assertEquals(300L, ptC.total());
         assertEquals(c, reopened.findUuidByUsername("alex"));
     }

@@ -62,23 +62,32 @@ public interface Storage {
     boolean addPlayTime(UUID uuid, String server, long secondsToAdd, long nowEpochSeconds);
 
     /**
-     * Bulk variant of {@link #addPlayTime} used by migration commands. Optionally
-     * backfills {@code username} (when non-null) for newly created player rows
-     * without overwriting existing usernames.
+     * Idempotent bulk playtime import used by migration commands. Sets each
+     * player's {@code total_seconds} to {@code max(existing, importedSeconds)}
+     * (creating the row if absent: first=last=now, sessions=0) so re-running
+     * migration never doubles playtime and never reduces a higher total.
+     * Optionally backfills {@code username} (when non-null) for rows that have
+     * no username yet.
      *
-     * @return number of entries successfully persisted
+     * @return number of entries successfully processed
      */
-    default int addPlayTimeBatch(Map<UUID, Long> secondsByUuid, Map<UUID, String> namesByUuid,
-                                 String server, long nowEpochSeconds) {
+    default int mergePlayTimeBatch(Map<UUID, Long> secondsByUuid, Map<UUID, String> namesByUuid,
+                                   String server, long nowEpochSeconds) {
+        if (secondsByUuid == null || secondsByUuid.isEmpty()) return 0;
         int persisted = 0;
         for (Map.Entry<UUID, Long> entry : secondsByUuid.entrySet()) {
-            long sec = entry.getValue();
-            if (sec <= 0) continue;
-            if (addPlayTime(entry.getKey(), server, sec, nowEpochSeconds)) {
+            Long rawSec = entry.getValue();
+            if (rawSec == null || rawSec <= 0L) continue;
+            UUID uuid = entry.getKey();
+            if (uuid == null) continue;
+            PlayTime existing = getPlayTime(uuid, server);
+            long missing = existing != null ? rawSec - existing.total() : rawSec;
+            boolean ok = missing <= 0L || addPlayTime(uuid, server, missing, nowEpochSeconds);
+            if (ok) {
                 persisted++;
-                String name = namesByUuid != null ? namesByUuid.get(entry.getKey()) : null;
-                if (name != null && !name.isBlank() && getUsername(entry.getKey()) == null) {
-                    upsertUsername(entry.getKey(), name);
+                String name = namesByUuid != null ? namesByUuid.get(uuid) : null;
+                if (name != null && !name.isBlank() && getUsername(uuid) == null) {
+                    upsertUsername(uuid, name);
                 }
             }
         }

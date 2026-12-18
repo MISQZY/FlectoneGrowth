@@ -239,8 +239,8 @@ public final class H2Storage extends BaseSqlStorage {
     }
 
     @Override
-    public int addPlayTimeBatch(Map<UUID, Long> secondsByUuid, Map<UUID, String> namesByUuid,
-                                String server, long nowEpochSeconds) {
+    public int mergePlayTimeBatch(Map<UUID, Long> secondsByUuid, Map<UUID, String> namesByUuid,
+                                  String server, long nowEpochSeconds) {
         if (secondsByUuid == null || secondsByUuid.isEmpty()) return 0;
         String safeServer = sanitizeServer(server);
         int committed = 0;
@@ -295,7 +295,7 @@ public final class H2Storage extends BaseSqlStorage {
 
                     long firstSeen = existing != null ? existing.first() : nowEpochSeconds;
                     long lastSeen = existing != null ? Math.max(existing.last(), nowEpochSeconds) : nowEpochSeconds;
-                    long totalSeconds = (existing != null ? existing.total() : 0L) + rawSec;
+                    long totalSeconds = Math.max(existing != null ? existing.total() : 0L, rawSec);
                     int sessions = existing != null ? existing.sessions() : 0;
 
                     mergePt.setString(1, uuidStr);
@@ -319,13 +319,13 @@ public final class H2Storage extends BaseSqlStorage {
                 }
             } catch (SQLException e) {
                 try { conn.rollback(); } catch (SQLException rb) { e.addSuppressed(rb); }
-                PluginLog.error(logger, "H2 addPlayTimeBatch", e);
+                PluginLog.error(logger, "H2 mergePlayTimeBatch", e);
                 return committed;
             } finally {
                 try { conn.setAutoCommit(originalAutoCommit); } catch (SQLException ignored) {}
             }
         } catch (SQLException e) {
-            PluginLog.error(logger, "H2 addPlayTimeBatch", e);
+            PluginLog.error(logger, "H2 mergePlayTimeBatch", e);
             return committed;
         }
         return committed;

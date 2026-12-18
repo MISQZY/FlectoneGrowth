@@ -110,7 +110,7 @@ public final class MigrateCommand {
                     }
 
                     GrowthEngine engine = core.growthEngine();
-                    int migrated = engine.addPlaytimeBatch(secondsByUuid, namesByUuid);
+                    int migrated = engine.mergePlaytimeBatch(secondsByUuid, namesByUuid);
                     int finalSkipped = skipped + Math.max(0, secondsByUuid.size() - migrated);
 
                     core.scheduler().runSync(() -> {

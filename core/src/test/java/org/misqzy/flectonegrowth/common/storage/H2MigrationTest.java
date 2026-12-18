@@ -317,16 +317,28 @@ class H2MigrationTest {
         assertEquals(1120L, h.getPlayTime(u1, "srv").last());
 
         assertTrue(h.upsertUsername(u1, "SharedName"));
-        int written = h.addPlayTimeBatch(
+        int written = h.mergePlayTimeBatch(
                 java.util.Map.of(u1, 30L, u2, 500L),
                 java.util.Map.of(u2, "SharedName"),
                 "srv",
                 2000L
         );
         assertEquals(2, written);
-        assertEquals(150L, h.getPlayTime(u1, "srv").total());
+        // u1 already has 120s > 30s -> must NOT shrink or additively double
+        assertEquals(120L, h.getPlayTime(u1, "srv").total());
         assertEquals(500L, h.getPlayTime(u2, "srv").total());
         assertEquals(u2, h.findUuidByUsername("sharedname"));
+
+        // Re-running with a higher value for u1 raises it; same value for u2 stays idempotent
+        int rerun = h.mergePlayTimeBatch(
+                java.util.Map.of(u1, 250L, u2, 500L),
+                java.util.Map.of(u2, "SharedName"),
+                "srv",
+                2100L
+        );
+        assertEquals(2, rerun);
+        assertEquals(250L, h.getPlayTime(u1, "srv").total());
+        assertEquals(500L, h.getPlayTime(u2, "srv").total());
     }
 
     @Test

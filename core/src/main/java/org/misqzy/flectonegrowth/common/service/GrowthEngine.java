@@ -660,11 +660,15 @@ public final class GrowthEngine {
         return ok;
     }
 
-    /** Batch-adds playtime seconds (and optional usernames) for migration, updating any online profiles in memory. */
-    public int addPlaytimeBatch(Map<UUID, Long> secondsByUuid, Map<UUID, String> namesByUuid) {
+    /**
+     * Idempotently imports playtime totals (and optional usernames) for migration,
+     * setting each stored total to {@code max(existing, importedSeconds)} and
+     * raising any online profiles' persisted baselines accordingly.
+     */
+    public int mergePlaytimeBatch(Map<UUID, Long> secondsByUuid, Map<UUID, String> namesByUuid) {
         if (secondsByUuid == null || secondsByUuid.isEmpty()) return 0;
         EngineState s = this.state;
-        int written = s.storage().addPlayTimeBatch(
+        int written = s.storage().mergePlayTimeBatch(
                 secondsByUuid,
                 namesByUuid != null ? namesByUuid : Map.of(),
                 serverKey(s.config()),
@@ -672,10 +676,10 @@ public final class GrowthEngine {
         );
         if (written > 0) {
             for (Map.Entry<UUID, Long> entry : secondsByUuid.entrySet()) {
-                Long delta = entry.getValue();
-                if (delta == null || delta <= 0L) continue;
+                Long imported = entry.getValue();
+                if (imported == null || imported <= 0L) continue;
                 PlayerProfile online = profiles.get(entry.getKey());
-                if (online != null) online.addPersistedPlayTime(delta);
+                if (online != null) online.ensureMinPersistedPlayTime(imported);
             }
         }
         return written;
