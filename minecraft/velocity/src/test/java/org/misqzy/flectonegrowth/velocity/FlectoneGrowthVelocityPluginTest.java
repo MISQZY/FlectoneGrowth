@@ -102,13 +102,65 @@ class FlectoneGrowthVelocityPluginTest {
         assertEquals(1, s2Inbox.size());
         assertArrayEquals(payload, s2Inbox.get(0));
 
-        // Oversized (> 1024 bytes) and empty payloads must be dropped before relay
+        // Exact MAX_PAYLOAD_BYTES (1024) must pass, while 1025 and 0 must drop
+        byte[] maxPayload = new byte[FlectoneGrowthVelocityPlugin.MAX_PAYLOAD_BYTES];
+        maxPayload[0] = 1;
+        plugin.onPluginMessage(new PluginMessageEvent(source, carrier, CHANNEL, maxPayload));
+        assertEquals(2, s2Inbox.size());
+
         PluginMessageEvent oversized = new PluginMessageEvent(source, carrier, CHANNEL,
                 new byte[FlectoneGrowthVelocityPlugin.MAX_PAYLOAD_BYTES + 1]);
         plugin.onPluginMessage(oversized);
         PluginMessageEvent empty = new PluginMessageEvent(source, carrier, CHANNEL, new byte[0]);
         plugin.onPluginMessage(empty);
 
-        assertEquals(1, s2Inbox.size(), "Oversized and empty payloads must not be relayed");
+        assertEquals(2, s2Inbox.size(), "Oversized and empty payloads must not be relayed");
+    }
+
+    @Test
+    void isolatesThrowingServerAndRespectsPriorHandledAndUnrelatedChannels() {
+        List<byte[]> s1Inbox = new ArrayList<>();
+        List<byte[]> s3Inbox = new ArrayList<>();
+        RegisteredServer s1 = fakeServer("s1", s1Inbox);
+        RegisteredServer s1ReRegistered = fakeServer("s1", s1Inbox);
+        RegisteredServer s3 = fakeServer("s3", s3Inbox);
+
+        ServerInfo failingInfo = new ServerInfo("s2", InetSocketAddress.createUnresolved("127.0.0.1", 25566));
+        RegisteredServer throwingS2 = (RegisteredServer) Proxy.newProxyInstance(
+                RegisteredServer.class.getClassLoader(),
+                new Class<?>[]{RegisteredServer.class},
+                (proxy, method, args) -> switch (method.getName()) {
+                    case "getServerInfo" -> failingInfo;
+                    case "sendPluginMessage" -> throw new IllegalStateException("broken pipe");
+                    case "equals" -> proxy == args[0];
+                    case "hashCode" -> System.identityHashCode(proxy);
+                    default -> null;
+                });
+
+        FlectoneGrowthVelocityPlugin plugin = new FlectoneGrowthVelocityPlugin(
+                fakeProxy(List.of(s1ReRegistered, throwingS2, s3)), LoggerFactory.getLogger("test"));
+
+        ServerConnection source = fakeServerConnection(s1);
+        Player carrier = fakePlayer();
+
+        // Unrelated channel must stay forward() and never relay
+        ChannelIdentifier otherChannel = MinecraftChannelIdentifier.from("other:channel");
+        PluginMessageEvent unrelated = new PluginMessageEvent(source, carrier, otherChannel, new byte[]{9});
+        plugin.onPluginMessage(unrelated);
+        assertTrue(unrelated.getResult().isAllowed());
+        assertTrue(s3Inbox.isEmpty());
+
+        // Already-handled event must not relay
+        PluginMessageEvent preHandled = new PluginMessageEvent(source, carrier, CHANNEL, new byte[]{7});
+        preHandled.setResult(PluginMessageEvent.ForwardResult.handled());
+        plugin.onPluginMessage(preHandled);
+        assertTrue(s3Inbox.isEmpty());
+
+        // Throwing s2 must not prevent s3 from receiving, and re-registered s1 (same ServerInfo) must not echo
+        byte[] payload = new byte[]{4, 2};
+        plugin.onPluginMessage(new PluginMessageEvent(source, carrier, CHANNEL, payload));
+        assertTrue(s1Inbox.isEmpty(), "Same ServerInfo must not receive echo even across different RegisteredServer instances");
+        assertEquals(1, s3Inbox.size());
+        assertArrayEquals(payload, s3Inbox.get(0));
     }
 }

@@ -45,6 +45,7 @@ public final class FlectoneGrowthVelocityPlugin {
     @Subscribe
     public void onPluginMessage(PluginMessageEvent event) {
         if (!event.getIdentifier().equals(CHANNEL)) return;
+        if (!event.getResult().isAllowed()) return;
 
         // ALWAYS consume every packet on this internal channel BEFORE inspecting
         // the source: Velocity's default ForwardResult is forward(), so returning
@@ -58,15 +59,21 @@ public final class FlectoneGrowthVelocityPlugin {
         }
 
         RegisteredServer sourceServer = source.getServer();
+        var sourceInfo = sourceServer.getServerInfo();
         byte[] data = event.getData();
         if (data == null || data.length == 0 || data.length > MAX_PAYLOAD_BYTES) {
             logger.warn("Dropped invalid sync payload ({} bytes) on {} from server {}",
-                    data == null ? 0 : data.length, CHANNEL.getId(), sourceServer.getServerInfo().getName());
+                    data == null ? 0 : data.length, CHANNEL.getId(), sourceInfo.getName());
             return;
         }
         for (RegisteredServer other : server.getAllServers()) {
-            if (other.equals(sourceServer)) continue;
-            other.sendPluginMessage(CHANNEL, data);
+            if (other.equals(sourceServer) || other.getServerInfo().equals(sourceInfo)) continue;
+            try {
+                other.sendPluginMessage(CHANNEL, data);
+            } catch (RuntimeException e) {
+                logger.warn("Failed to relay sync message to server {}: {}",
+                        other.getServerInfo().getName(), e.getMessage());
+            }
         }
     }
 }
