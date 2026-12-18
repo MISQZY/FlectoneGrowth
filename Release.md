@@ -1,7 +1,29 @@
-# FlectoneGrowth — Release Notes (v0.1.1 → v0.6.1)
+# FlectoneGrowth — Release Notes (v0.1.1 → v0.6.2)
 
 A summary of everything new for players and server owners since v0.1.1,
 newest first.
+
+---
+
+## v0.6.2
+
+- **Runtime JDBC driver loading via Flectone Libby (~2.9 MB universal JAR).**
+  - Switched H2, MySQL Connector/J, and MariaDB Client drivers to lazy, SHA-256-verified runtime downloading into `plugins/FlectoneGrowth/libs/` inside isolated classloaders (`IsolatedClassLoader` + `DriverBackedDataSource`), cutting the Bukkit plugin JAR from ~8.8 MB down to ~2.9 MB.
+  - Added proper H2 `org.h2.Driver.unload()` and MySQL `AbandonedConnectionCleanupThread.checkedShutdown()` cleanup on reload/shutdown, plus `LinkageError` fallback to YAML storage.
+- **Core engine concurrency, reload, and lifecycle fixes.**
+  - Fixed `System.nanoTime()` session-start sentinel (`Long` instead of `0L`), drained in-flight async tasks on shutdown before closing storage, moved `runSerialized` completion outside `ConcurrentHashMap.compute`, pinned `network.sync-enabled` across reloads, checkpointed active sessions before switching storage/buckets, added lossless sync-refresh coalescing, and guarded reloads against transient DB read failures.
+- **Storage, migrations, and security hardening.**
+  - Switched `storage.database.params` from a denylist to a strict allowlist of safe TLS, encoding, timezone, timeout, and statement/batching parameters.
+  - Made `/fg migrate playtime` idempotent (`GREATEST` / `Math.max` merge instead of additive doubling) so re-running it never doubles playtime or lowers an existing higher total.
+  - Added debounced, snapshot-based disk persistence with synchronous flush-on-close to `YamlStorage` (eliminating write-lock stalls during disk `fsync` and coalescing rapid bursts into a single atomic write).
+  - Extracted shared `BaseSqlStorage`, `JdbcMetadataUtils` (with LIKE wildcard escaping), and `AtomicFiles`; fixed greedy regex in the `0.2.7` schema migration and H2 standalone PK guards; eliminated InnoDB `AUTO_INCREMENT` burn on repeated username upserts with deadlock retry.
+- **Config, localization, and update checker hardening.**
+  - Added bounds/ordering/overflow guards in `CoreConfig`, finite-double validation in `YamlConfigView`, broken-`config.yml` and unchanged-file guards in `ConfigMigrator`, SnakeYAML-based `ServerIdProvisioner`, proper YAML quoting in `YamlNodeOps`, `Messages#resolveLocale`, CR stripping in `PluginLog`, and bounded streaming / total timeout / `-SNAPSHOT` handling in `UpdateChecker`.
+- **Bukkit, API, and Velocity improvements.**
+  - Made `FlectoneGrowthAPI` fully thread-safe via in-memory `snapshotOnline` reads (zero Bukkit/NMS calls) and added locale-aware `getGenderDisplayName(Player, String locale)`.
+  - Improved `PlaceholderAPIHook` (offline `world/stats/<uuid>.json` fallback, cached `PlayerLocaleChangeEvent` locale, `lastAppliedScale`, cache generation invalidation, DB outage backoff), `MigrateCommand` (async `DirectoryStream` scan + `handedOff` guard), `GrowthBlockCache` (2.5s TTL + 0.1-block quantization), `BukkitPlayerAdapter` (cross-world/collision accuracy), `PlayerChangedWorldEvent` handling, `BukkitNetworkMessenger` rate limiting, and Velocity relay fan-out / `ForwardResult` / echo checks.
+- **CI/CD & tests.**
+  - Pinned Gradle Wrapper SHA-256 and all GitHub Actions workflows to full commit SHAs, added `.github/dependabot.yml`, hardened `ci.yml` & `release.yml`, and expanded regression test coverage across `core`, `minecraft:bukkit`, and `minecraft:velocity`.
 
 ---
 
@@ -9,7 +31,7 @@ newest first.
 
 - **Critical playtime & packaging fixes.**
   - Fixed session checkpointing so quitting records only the elapsed session delta (using a monotonic `System.nanoTime()` timer) instead of adding the cumulative total, and added a synchronous shutdown flush so online session playtime is preserved on server stop.
-  - Switched SQL JDBC drivers (H2, MySQL Connector/J, MariaDB Client) to lazy, SHA-256-verified runtime loading in isolated classloaders via Flectone's Libby fork (`plugins/FlectoneGrowth/libs/`), preserved `Multi-Release: true` in the final plugin JAR manifest, and removed Guice + Guava in favor of direct constructor wiring (bringing the universal JAR down to ~2.9 MB).
+  - Preserved `Multi-Release: true` in the final plugin JAR manifest and removed Guice + Guava in favor of direct constructor wiring.
   - Switched `LegacyText.PaperBridge` to Adventure `JSONOptions.compatibility()` so clickable/hoverable messages work on both Paper 1.20.5–1.21.4 and Paper 1.21.5+ / 26.2.
 - **Concurrency, security, and storage hardening.**
   - Serialized per-player async storage operations, prevented half-loaded/ghost profiles from entering `ProfileCache`, and made incoming cross-server sync messages re-read authoritative database state instead of trusting raw packet values.
