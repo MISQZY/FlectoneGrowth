@@ -1,7 +1,9 @@
 package org.misqzy.flectonegrowth.bukkit.integration;
 
 import me.clip.placeholderapi.expansion.PlaceholderExpansion;
+import me.clip.placeholderapi.expansion.Relational;
 import org.bukkit.OfflinePlayer;
+import org.bukkit.entity.Player;
 import org.jetbrains.annotations.NotNull;
 import org.jetbrains.annotations.Nullable;
 import org.misqzy.flectonegrowth.bukkit.BuildVersion;
@@ -30,12 +32,14 @@ import java.util.logging.Logger;
 import java.util.stream.Collectors;
 
 /**
- * Exposes {@code %flectonegrowth_<placeholder>%} to other plugins. Reads online
- * players strictly from thread-safe {@link GrowthEngine#snapshotOnline} (never
- * touching Bukkit/NMS attributes or {@code Player#getLocale()} off-thread) and
- * resolves offline players asynchronously with TTL caching and error backoff.
+ * Exposes {@code %flectonegrowth_<placeholder>%} and relational
+ * {@code %rel_flectonegrowth_<placeholder>%} / {@code %rel_flectonegrowth_target_<placeholder>%}
+ * to other plugins. Reads online players strictly from thread-safe
+ * {@link GrowthEngine#snapshotOnline} and cached client locales (never touching
+ * Bukkit/NMS attributes or {@code Player#getLocale()} off-thread) and resolves
+ * offline players asynchronously with TTL caching and error backoff.
  */
-public final class PlaceholderAPIHook extends PlaceholderExpansion {
+public final class PlaceholderAPIHook extends PlaceholderExpansion implements Relational {
 
     private static final List<String> PLACEHOLDERS = List.of(
             "%flectonegrowth_height%",
@@ -53,6 +57,8 @@ public final class PlaceholderAPIHook extends PlaceholderExpansion {
             "%flectonegrowth_growth_active%",
             "%flectonegrowth_has_custom_scale%"
     );
+
+    private static final String TARGET_PREFIX = "target_";
 
     private static final Set<String> PLACEHOLDER_KEYS = PLACEHOLDERS.stream()
             .map(p -> p.substring("%flectonegrowth_".length(), p.length() - 1))
@@ -120,18 +126,65 @@ public final class PlaceholderAPIHook extends PlaceholderExpansion {
         }
 
         UUID uuid = offlinePlayer.getUniqueId();
+        String locale = engine.isLoaded(uuid)
+                ? core.messages().resolveLocale(engine.clientLocaleOf(uuid))
+                : null;
+        return resolveForSubject(engine, offlinePlayer, key, locale);
+    }
+
+    /**
+     * Relational placeholder resolution ({@code %rel_flectonegrowth_<key>%}),
+     * rendering the subject's growth data localized to the <em>viewer's</em>
+     * client language:
+     * <ul>
+     *   <li>{@code %rel_flectonegrowth_<key>%} — standard PlaceholderAPI &amp;
+     *       FlectonePulse order ({@code one} = subject/owner, {@code two} = viewer).</li>
+     *   <li>{@code %rel_flectonegrowth_target_<key>%} — inverted order for plugins
+     *       such as NEZNAMY/TAB ({@code one} = viewer, {@code two} = target/owner).</li>
+     * </ul>
+     */
+    @Override
+    public String onPlaceholderRequest(@Nullable Player one, @Nullable Player two, @NotNull String identifier) {
+        if (identifier == null) return null;
+        String raw = identifier.toLowerCase(Locale.ROOT);
+        Player subject;
+        Player viewer;
+        String key;
+        if (raw.startsWith(TARGET_PREFIX)) {
+            viewer = one;
+            subject = two;
+            key = raw.substring(TARGET_PREFIX.length());
+        } else {
+            subject = one;
+            viewer = two;
+            key = raw;
+        }
+        if (!PLACEHOLDER_KEYS.contains(key)) return null;
+
+        GrowthEngine engine = core.growthEngine();
+        if (subject == null) {
+            return switch (key) {
+                case "height_min" -> ScaleMath.formatValue(engine.minScale());
+                case "scale_min" -> ScaleMath.formatRaw(engine.minScale());
+                default -> "";
+            };
+        }
+
+        Player effectiveViewer = viewer != null ? viewer : subject;
+        String viewerLocale = core.messages().resolveLocale(engine.clientLocaleOf(effectiveViewer.getUniqueId()));
+        return resolveForSubject(engine, subject, key, viewerLocale);
+    }
+
+    private String resolveForSubject(GrowthEngine engine, OfflinePlayer subject, String key, String locale) {
+        UUID uuid = subject.getUniqueId();
         // Check in-memory online snapshot first so even a CraftOfflinePlayer handle for a
         // currently-online player gets instant, thread-safe live data (and never touches
         // Bukkit Player methods off-thread).
         OfflineProfile snapshot = engine.snapshotOnline(uuid);
         if (snapshot != null) {
-            String locale = core.messages().resolveLocale(engine.clientLocaleOf(uuid));
             return resolveProfile(engine, snapshot, key, locale);
         }
-        // The subject has no connection of their own to read a client locale from - PAPI
-        // gives no separate "viewer" to fall back to either, so this renders in
-        // config.yml's configured default, same as every other no-recipient case.
-        return resolveOffline(engine, offlinePlayer, key, null);
+        return resolveOffline(engine, subject, key, locale);
     }
 
     public void clearCache() {

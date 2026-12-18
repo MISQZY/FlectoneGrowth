@@ -87,6 +87,7 @@ dependencies {
     testImplementation("org.junit.jupiter:junit-jupiter")
     testRuntimeOnly("org.junit.platform:junit-platform-launcher")
     testImplementation("org.spigotmc:spigot-api:${project.findProperty("spigotVersion")}")
+    testImplementation("me.clip:placeholderapi:${project.findProperty("placeholderapiVersion")}")
 }
 
 tasks.test {
