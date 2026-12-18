@@ -15,9 +15,14 @@ import java.io.FileInputStream;
 import java.io.IOException;
 import java.io.InputStreamReader;
 import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
+import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.Executors;
 import java.util.concurrent.RejectedExecutionException;
@@ -662,6 +667,148 @@ public final class YamlStorage implements Storage {
             return usernameIndex.get(username.toLowerCase(Locale.ROOT));
         } finally {
             lock.readLock().unlock();
+        }
+    }
+
+    @Override
+    public StorageSnapshot exportAll() {
+        lock.readLock().lock();
+        try {
+            Set<UUID> allUuids = new LinkedHashSet<>();
+            collectSectionUuids(sectionOrNull("players"), allUuids);
+            collectSectionUuids(sectionOrNull("scales"), allUuids);
+            collectSectionUuids(sectionOrNull("genders"), allUuids);
+            collectSectionUuids(sectionOrNull("growth-times"), allUuids);
+
+            Map<UUID, Map<String, PlayTime>> playtimesByUuid = new LinkedHashMap<>();
+            Map<String, Object> playtimes = sectionOrNull("playtimes");
+            if (playtimes != null) {
+                for (Map.Entry<String, Object> e : playtimes.entrySet()) {
+                    if (!(e.getValue() instanceof Map<?, ?> entry)) continue;
+                    String rawKey = e.getKey();
+                    int colon = rawKey.indexOf(':');
+                    String uuidPart = colon >= 0 ? rawKey.substring(0, colon) : rawKey;
+                    String server = colon >= 0 ? rawKey.substring(colon + 1) : "";
+                    UUID uuid;
+                    try {
+                        uuid = UUID.fromString(uuidPart);
+                    } catch (IllegalArgumentException ignored) {
+                        continue;
+                    }
+                    allUuids.add(uuid);
+                    PlayTime pt = new PlayTime(
+                            longOf(entry, "first"),
+                            longOf(entry, "last"),
+                            longOf(entry, "total"),
+                            (int) longOf(entry, "sessions"));
+                    playtimesByUuid.computeIfAbsent(uuid, k -> new LinkedHashMap<>()).put(server, pt);
+                }
+            }
+
+            Map<String, Object> players = sectionOrNull("players");
+            List<StorageSnapshot.PlayerRecord> records = new ArrayList<>(allUuids.size());
+            for (UUID uuid : allUuids) {
+                Map<?, ?> playerEntry = entry(players, uuid);
+                String username = playerEntry != null && playerEntry.get("username") != null
+                        ? BaseSqlStorage.sanitizeUsername(String.valueOf(playerEntry.get("username")))
+                        : null;
+                Double scale = readCustomScaleLocked(uuid);
+                String gender = readGenderKeyLocked(uuid);
+                Long growthSec = readGrowthTimeSecondsLocked(uuid);
+                Map<String, PlayTime> pts = playtimesByUuid.getOrDefault(uuid, Map.of());
+                records.add(new StorageSnapshot.PlayerRecord(uuid, username, scale, gender, growthSec, pts));
+            }
+            return new StorageSnapshot(records);
+        } finally {
+            lock.readLock().unlock();
+        }
+    }
+
+    @Override
+    public int importSnapshot(StorageSnapshot snapshot) {
+        if (snapshot == null || snapshot.players().isEmpty()) return 0;
+        int imported = 0;
+        lock.writeLock().lock();
+        try {
+            Map<String, Object> players = sectionForWrite("players");
+            Map<String, Object> scales = sectionForWrite("scales");
+            Map<String, Object> genders = sectionForWrite("genders");
+            Map<String, Object> times = sectionForWrite("growth-times");
+            Map<String, Object> playtimes = sectionForWrite("playtimes");
+
+            for (StorageSnapshot.PlayerRecord rec : snapshot.players()) {
+                if (rec == null || rec.uuid() == null) continue;
+                UUID uuid = rec.uuid();
+                String key = uuid.toString();
+
+                String name = BaseSqlStorage.sanitizeUsername(rec.username());
+                if (name != null) {
+                    clearStaleUsernameOwner(players, uuid, name);
+                    Map<String, Object> pEntry = newEntry();
+                    pEntry.put("username", name);
+                    players.put(key, pEntry);
+                }
+
+                if (rec.customScale() != null && Double.isFinite(rec.customScale())) {
+                    Map<String, Object> sEntry = newEntry();
+                    sEntry.put("value", rec.customScale());
+                    sEntry.put("valid", true);
+                    scales.put(key, sEntry);
+                }
+
+                String gender = BaseSqlStorage.sanitizeGenderKey(rec.genderKey());
+                if (gender != null) {
+                    Map<String, Object> gEntry = newEntry();
+                    gEntry.put("value", gender);
+                    gEntry.put("valid", true);
+                    genders.put(key, gEntry);
+                }
+
+                if (rec.growthSeconds() != null) {
+                    Map<String, Object> tEntry = newEntry();
+                    tEntry.put("value", rec.growthSeconds());
+                    tEntry.put("valid", true);
+                    times.put(key, tEntry);
+                }
+
+                for (Map.Entry<String, PlayTime> ptEntry : rec.playtimes().entrySet()) {
+                    PlayTime pt = ptEntry.getValue();
+                    if (pt == null) continue;
+                    String ptKey = playtimeKey(uuid, ptEntry.getKey());
+                    Map<?, ?> existing = entry(playtimes, ptKey);
+                    long existingFirst = existing != null ? longOf(existing, "first") : 0L;
+                    long firstSeen = existingFirst > 0L
+                            ? (pt.first() > 0L ? Math.min(existingFirst, pt.first()) : existingFirst)
+                            : pt.first();
+                    long lastSeen = existing != null ? Math.max(longOf(existing, "last"), pt.last()) : pt.last();
+                    long total = existing != null ? Math.max(longOf(existing, "total"), pt.total()) : pt.total();
+                    int sessions = existing != null ? Math.max((int) longOf(existing, "sessions"), pt.sessions()) : pt.sessions();
+
+                    Map<String, Object> m = newEntry();
+                    m.put("first", firstSeen);
+                    m.put("last", lastSeen);
+                    m.put("total", total);
+                    m.put("sessions", sessions);
+                    playtimes.put(ptKey, m);
+                }
+                imported++;
+            }
+            rebuildUsernameIndex();
+            dirty.set(true);
+        } finally {
+            lock.writeLock().unlock();
+        }
+        return flush() ? imported : -1;
+    }
+
+    private void collectSectionUuids(Map<String, Object> section, Set<UUID> target) {
+        if (section == null) return;
+        for (String key : section.keySet()) {
+            try {
+                target.add(UUID.fromString(key));
+            } catch (IllegalArgumentException ignored) {
+                // Skip malformed keys
+            }
         }
     }
 

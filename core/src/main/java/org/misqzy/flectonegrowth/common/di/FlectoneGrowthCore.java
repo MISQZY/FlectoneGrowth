@@ -75,6 +75,7 @@ public final class FlectoneGrowthCore {
     public Storage storage() { return state.storage(); }
     public GenderRegistry genderRegistry() { return state.genderRegistry(); }
     public Messages messages() { return state.messages(); }
+    public Platform platform() { return platform; }
     public Scheduler scheduler() { return platform.scheduler(); }
     public GrowthEngine growthEngine() { return growthEngine; }
 

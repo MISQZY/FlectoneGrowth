@@ -2,6 +2,7 @@ package org.misqzy.flectonegrowth.common.storage;
 
 import com.zaxxer.hikari.HikariConfig;
 import com.zaxxer.hikari.HikariDataSource;
+import org.misqzy.flectonegrowth.common.domain.PlayTime;
 import org.misqzy.flectonegrowth.common.log.PluginLog;
 
 import java.net.URLDecoder;
@@ -542,5 +543,109 @@ public abstract class AbstractSqlStorage extends BaseSqlStorage {
             }
         }
         return false;
+    }
+
+    @Override
+    public int importSnapshot(StorageSnapshot snapshot) {
+        if (snapshot == null || snapshot.players().isEmpty()) return 0;
+        int imported = 0;
+        try (Connection conn = openConnection()) {
+            boolean originalAutoCommit = conn.getAutoCommit();
+            conn.setAutoCommit(false);
+            try (PreparedStatement clearStaleName = conn.prepareStatement(
+                    "UPDATE " + tables.player() + " SET username = NULL WHERE username = ? AND uuid <> ?");
+                 PreparedStatement upsertPlayer = conn.prepareStatement(
+                         "INSERT INTO " + tables.player() + " (uuid, username) VALUES (?, ?) " +
+                                 "ON DUPLICATE KEY UPDATE username = COALESCE(VALUES(username), username)");
+                 PreparedStatement upsertScale = conn.prepareStatement(
+                         "INSERT INTO " + tables.scales() + " (player_id, scale, valid) " +
+                                 "SELECT id, ?, TRUE FROM " + tables.player() + " WHERE uuid = ? " +
+                                 "ON DUPLICATE KEY UPDATE scale = VALUES(scale), valid = TRUE");
+                 PreparedStatement upsertGender = conn.prepareStatement(
+                         "INSERT INTO " + tables.genders() + " (player_id, gender_key, valid) " +
+                                 "SELECT id, ?, TRUE FROM " + tables.player() + " WHERE uuid = ? " +
+                                 "ON DUPLICATE KEY UPDATE gender_key = VALUES(gender_key), valid = TRUE");
+                 PreparedStatement upsertGrowthTime = conn.prepareStatement(
+                         "INSERT INTO " + tables.growthTime() + " (player_id, growth_seconds, valid) " +
+                                 "SELECT id, ?, TRUE FROM " + tables.player() + " WHERE uuid = ? " +
+                                 "ON DUPLICATE KEY UPDATE growth_seconds = VALUES(growth_seconds), valid = TRUE");
+                 PreparedStatement upsertPlaytime = conn.prepareStatement(
+                         "INSERT INTO " + tables.playtime() + " (player_id, server, first_seen, last_seen, total_seconds, sessions) " +
+                                 "SELECT id, ?, ?, ?, ?, ? FROM " + tables.player() + " WHERE uuid = ? " +
+                                 "ON DUPLICATE KEY UPDATE " +
+                                 "first_seen = LEAST(first_seen, VALUES(first_seen)), " +
+                                 "last_seen = GREATEST(last_seen, VALUES(last_seen)), " +
+                                 "total_seconds = GREATEST(total_seconds, VALUES(total_seconds)), " +
+                                 "sessions = GREATEST(sessions, VALUES(sessions))")) {
+                int chunk = 0;
+                for (StorageSnapshot.PlayerRecord rec : snapshot.players()) {
+                    if (rec == null || rec.uuid() == null) continue;
+                    String uuidStr = rec.uuid().toString();
+                    String name = sanitizeUsername(rec.username());
+
+                    if (name != null) {
+                        clearStaleName.setString(1, name);
+                        clearStaleName.setString(2, uuidStr);
+                        clearStaleName.executeUpdate();
+                    }
+
+                    upsertPlayer.setString(1, uuidStr);
+                    upsertPlayer.setString(2, name);
+                    upsertPlayer.executeUpdate();
+
+                    if (rec.customScale() != null && Double.isFinite(rec.customScale())) {
+                        upsertScale.setDouble(1, rec.customScale());
+                        upsertScale.setString(2, uuidStr);
+                        upsertScale.executeUpdate();
+                    }
+
+                    String gender = sanitizeGenderKey(rec.genderKey());
+                    if (gender != null) {
+                        upsertGender.setString(1, gender);
+                        upsertGender.setString(2, uuidStr);
+                        upsertGender.executeUpdate();
+                    }
+
+                    if (rec.growthSeconds() != null) {
+                        upsertGrowthTime.setLong(1, rec.growthSeconds());
+                        upsertGrowthTime.setString(2, uuidStr);
+                        upsertGrowthTime.executeUpdate();
+                    }
+
+                    for (Map.Entry<String, PlayTime> ptEntry : rec.playtimes().entrySet()) {
+                        PlayTime pt = ptEntry.getValue();
+                        if (pt == null) continue;
+                        upsertPlaytime.setString(1, sanitizeServer(ptEntry.getKey()));
+                        upsertPlaytime.setLong(2, pt.first());
+                        upsertPlaytime.setLong(3, pt.last());
+                        upsertPlaytime.setLong(4, pt.total());
+                        upsertPlaytime.setInt(5, pt.sessions());
+                        upsertPlaytime.setString(6, uuidStr);
+                        upsertPlaytime.executeUpdate();
+                    }
+
+                    chunk++;
+                    if (chunk >= 250) {
+                        conn.commit();
+                        imported += chunk;
+                        chunk = 0;
+                    }
+                }
+                if (chunk > 0) {
+                    conn.commit();
+                    imported += chunk;
+                }
+            } catch (SQLException e) {
+                try { conn.rollback(); } catch (SQLException rb) { e.addSuppressed(rb); }
+                PluginLog.error(logger, storageName() + " importSnapshot", e);
+                return -1;
+            } finally {
+                try { conn.setAutoCommit(originalAutoCommit); } catch (SQLException ignored) {}
+            }
+        } catch (SQLException e) {
+            PluginLog.error(logger, storageName() + " importSnapshot", e);
+            return -1;
+        }
+        return imported;
     }
 }

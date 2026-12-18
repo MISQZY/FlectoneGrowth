@@ -115,4 +115,22 @@ public interface Storage {
     String getUsername(UUID uuid);
     /** Case-insensitive username -> uuid lookup, or {@code null} if no player row matches. */
     UUID findUuidByUsername(String username);
+
+    /**
+     * Exports every persisted player record (usernames, valid custom scales,
+     * genders, growth times, and all server playtime buckets) for cross-backend
+     * storage migration. Returns {@code null} on read failure.
+     */
+    default StorageSnapshot exportAll() {
+        throw new UnsupportedOperationException("exportAll() is not supported by " + type());
+    }
+
+    /**
+     * Idempotently imports all records from {@code snapshot} into this backend.
+     *
+     * @return number of player records imported, or {@code -1} on failure
+     */
+    default int importSnapshot(StorageSnapshot snapshot) {
+        throw new UnsupportedOperationException("importSnapshot() is not supported by " + type());
+    }
 }

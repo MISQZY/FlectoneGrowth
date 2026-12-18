@@ -59,6 +59,11 @@ admin:
   migrate-playtime-already-running: '<red>A playtime migration is already running. Wait for it to finish first.</red>'
   migrate-playtime-done: '<primary>Playtime migration complete: <secondary><migrated></secondary><primary> migrated, <secondary><skipped></secondary><primary> skipped.'
   migrate-playtime-sync-disabled: '<red>Note: network.sync-enabled is off, so migrated playtime has no effect on growth yet - growth reads the live statistic directly on a single, unsynced server. Enable network.sync-enabled first if you want it to take effect.</red>'
+  migrate-storage-invalid-type: '<red>Unknown storage type "<secondary><type></secondary><red>". Use YAML, H2, MYSQL, or MARIADB.</red>'
+  migrate-storage-same: '<red>Source and target storage cannot both be <secondary><type></secondary><red>.</red>'
+  migrate-storage-started: '<primary>Migrating all player data from <secondary><from></secondary><primary> to <secondary><to></secondary><primary>... this may take a moment.'
+  migrate-storage-done: '<primary>Storage migration (<secondary><from></secondary><primary> → <secondary><to></secondary><primary>) complete: <secondary><players></secondary><primary> player(s), <secondary><playtimes></secondary><primary> playtime bucket(s).'
+  migrate-storage-failed: '<red>Storage migration (<secondary><from></secondary><red> → <secondary><to></secondary><red>) failed. Check the console for details.</red>'
 
 time:
   days: 'd'

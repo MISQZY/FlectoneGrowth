@@ -393,4 +393,122 @@ public final class H2Storage extends BaseSqlStorage {
             return false;
         }
     }
+
+    @Override
+    public int importSnapshot(StorageSnapshot snapshot) {
+        if (snapshot == null || snapshot.players().isEmpty()) return 0;
+        int imported = 0;
+        try (Connection conn = openConnection()) {
+            boolean originalAutoCommit = conn.getAutoCommit();
+            conn.setAutoCommit(false);
+            try (PreparedStatement ensurePlayer = conn.prepareStatement(
+                    "MERGE INTO " + tables.player() + " (uuid) KEY(uuid) VALUES (?)");
+                 PreparedStatement clearStaleName = conn.prepareStatement(
+                         "UPDATE " + tables.player() + " SET username = NULL WHERE username = ? AND uuid <> ?");
+                 PreparedStatement setName = conn.prepareStatement(
+                         "UPDATE " + tables.player() + " SET username = ? WHERE uuid = ?");
+                 PreparedStatement mergeScale = conn.prepareStatement(
+                         "MERGE INTO " + tables.scales() + " (player_id, scale, valid) KEY(player_id) " +
+                                 "VALUES ((SELECT id FROM " + tables.player() + " WHERE uuid = ?), ?, TRUE)");
+                 PreparedStatement mergeGender = conn.prepareStatement(
+                         "MERGE INTO " + tables.genders() + " (player_id, gender_key, valid) KEY(player_id) " +
+                                 "VALUES ((SELECT id FROM " + tables.player() + " WHERE uuid = ?), ?, TRUE)");
+                 PreparedStatement mergeGrowthTime = conn.prepareStatement(
+                         "MERGE INTO " + tables.growthTime() + " (player_id, growth_seconds, valid) KEY(player_id) " +
+                                 "VALUES ((SELECT id FROM " + tables.player() + " WHERE uuid = ?), ?, TRUE)");
+                 PreparedStatement selectPt = conn.prepareStatement(
+                         "SELECT pt.first_seen, pt.last_seen, pt.total_seconds, pt.sessions FROM " + tables.playtime() + " pt " +
+                                 "JOIN " + tables.player() + " p ON pt.player_id = p.id WHERE p.uuid = ? AND pt.server = ? FOR UPDATE");
+                 PreparedStatement mergePt = conn.prepareStatement(
+                         "MERGE INTO " + tables.playtime() + " (player_id, server, first_seen, last_seen, total_seconds, sessions) KEY(player_id, server) " +
+                                 "VALUES ((SELECT id FROM " + tables.player() + " WHERE uuid = ?), ?, ?, ?, ?, ?)")) {
+                int chunk = 0;
+                for (StorageSnapshot.PlayerRecord rec : snapshot.players()) {
+                    if (rec == null || rec.uuid() == null) continue;
+                    String uuidStr = rec.uuid().toString();
+
+                    ensurePlayer.setString(1, uuidStr);
+                    ensurePlayer.executeUpdate();
+
+                    String name = sanitizeUsername(rec.username());
+                    if (name != null) {
+                        clearStaleName.setString(1, name);
+                        clearStaleName.setString(2, uuidStr);
+                        clearStaleName.executeUpdate();
+                        setName.setString(1, name);
+                        setName.setString(2, uuidStr);
+                        setName.executeUpdate();
+                    }
+
+                    if (rec.customScale() != null && Double.isFinite(rec.customScale())) {
+                        mergeScale.setString(1, uuidStr);
+                        mergeScale.setDouble(2, rec.customScale());
+                        mergeScale.executeUpdate();
+                    }
+
+                    String gender = sanitizeGenderKey(rec.genderKey());
+                    if (gender != null) {
+                        mergeGender.setString(1, uuidStr);
+                        mergeGender.setString(2, gender);
+                        mergeGender.executeUpdate();
+                    }
+
+                    if (rec.growthSeconds() != null) {
+                        mergeGrowthTime.setString(1, uuidStr);
+                        mergeGrowthTime.setLong(2, rec.growthSeconds());
+                        mergeGrowthTime.executeUpdate();
+                    }
+
+                    for (Map.Entry<String, PlayTime> ptEntry : rec.playtimes().entrySet()) {
+                        PlayTime pt = ptEntry.getValue();
+                        if (pt == null) continue;
+                        String safeServer = sanitizeServer(ptEntry.getKey());
+                        selectPt.setString(1, uuidStr);
+                        selectPt.setString(2, safeServer);
+                        PlayTime existing;
+                        try (ResultSet rs = selectPt.executeQuery()) {
+                            existing = rs.next()
+                                    ? new PlayTime(rs.getLong("first_seen"), rs.getLong("last_seen"), rs.getLong("total_seconds"), rs.getInt("sessions"))
+                                    : null;
+                        }
+                        long firstSeen = existing != null && existing.first() > 0L
+                                ? (pt.first() > 0L ? Math.min(existing.first(), pt.first()) : existing.first())
+                                : pt.first();
+                        long lastSeen = existing != null ? Math.max(existing.last(), pt.last()) : pt.last();
+                        long total = existing != null ? Math.max(existing.total(), pt.total()) : pt.total();
+                        int sessions = existing != null ? Math.max(existing.sessions(), pt.sessions()) : pt.sessions();
+
+                        mergePt.setString(1, uuidStr);
+                        mergePt.setString(2, safeServer);
+                        mergePt.setLong(3, firstSeen);
+                        mergePt.setLong(4, lastSeen);
+                        mergePt.setLong(5, total);
+                        mergePt.setInt(6, sessions);
+                        mergePt.executeUpdate();
+                    }
+
+                    chunk++;
+                    if (chunk >= 250) {
+                        conn.commit();
+                        imported += chunk;
+                        chunk = 0;
+                    }
+                }
+                if (chunk > 0) {
+                    conn.commit();
+                    imported += chunk;
+                }
+            } catch (SQLException e) {
+                try { conn.rollback(); } catch (SQLException rb) { e.addSuppressed(rb); }
+                PluginLog.error(logger, "H2 importSnapshot", e);
+                return -1;
+            } finally {
+                try { conn.setAutoCommit(originalAutoCommit); } catch (SQLException ignored) {}
+            }
+        } catch (SQLException e) {
+            PluginLog.error(logger, "H2 importSnapshot", e);
+            return -1;
+        }
+        return imported;
+    }
 }

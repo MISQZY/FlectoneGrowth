@@ -157,7 +157,8 @@ supported.
 | `/growth height [player]` | View height and growth progress only (supports offline players). | `flectonegrowth.info` (everyone) / `.others` (op) |
 | `/growth gender [player]` | View gender only (supports offline players). | `flectonegrowth.info` (everyone) / `.others` (op) |
 | `/flectonegrowth reload` (alias `/fg reload`) | Reload `config.yml`, `gender.yml`, `integrations.yml`, and localizations without a restart. | `flectonegrowth.admin.reload` (op) |
-| `/flectonegrowth migrate playtime` (alias `/fg migrate playtime`) | Import every known player's vanilla playtime statistic into FlectoneGrowth's own tracking (batch, off-thread, additive). | `flectonegrowth.admin.migrate` (op) |
+| `/flectonegrowth migrate playtime` (alias `/fg migrate playtime`) | Import every known player's vanilla playtime statistic into FlectoneGrowth's own tracking (batch, off-thread, idempotent). | `flectonegrowth.admin.migrate` (op) |
+| `/flectonegrowth migrate storage <from> <to>` (alias `/fg migrate storage <from> <to>`) | Migrate all player records (usernames, scales, genders, growth times, playtime buckets) between `YAML`, `H2`, `MYSQL`, and `MARIADB` backends off-thread. | `flectonegrowth.admin.migrate` (op) |
 
 `flectonegrowth.update-notify` (default: op) is not a command permission —
 it controls who gets notified in-game about a pending plugin update.

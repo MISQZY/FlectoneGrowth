@@ -59,6 +59,11 @@ admin:
   migrate-playtime-already-running: '<red>Миграция игрового времени уже выполняется. Дождитесь её завершения.</red>'
   migrate-playtime-done: '<primary>Миграция игрового времени завершена: <secondary><migrated></secondary><primary> перенесено, <secondary><skipped></secondary><primary> пропущено.'
   migrate-playtime-sync-disabled: '<red>Внимание: network.sync-enabled отключён, поэтому перенесённое время пока не влияет на рост - на одиночном несинхронизированном сервере рост считается напрямую по статистике игры. Включите network.sync-enabled, чтобы миграция вступила в силу.</red>'
+  migrate-storage-invalid-type: '<red>Неизвестный тип хранилища "<secondary><type></secondary><red>". Используйте YAML, H2, MYSQL или MARIADB.</red>'
+  migrate-storage-same: '<red>Исходное и целевое хранилище не могут совпадать (<secondary><type></secondary><red>).</red>'
+  migrate-storage-started: '<primary>Перенос всех данных игроков из <secondary><from></secondary><primary> в <secondary><to></secondary><primary>... это может занять некоторое время.'
+  migrate-storage-done: '<primary>Миграция хранилища (<secondary><from></secondary><primary> → <secondary><to></secondary><primary>) завершена: игроков — <secondary><players></secondary><primary>, записей времени — <secondary><playtimes></secondary><primary>.'
+  migrate-storage-failed: '<red>Миграция хранилища (<secondary><from></secondary><red> → <secondary><to></secondary><red>) завершилась с ошибкой. Подробности в консоли.</red>'
 
 time:
   days: 'д'

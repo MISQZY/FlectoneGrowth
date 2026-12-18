@@ -9,8 +9,13 @@ import org.misqzy.flectonegrowth.common.storage.migration.SchemaVersionStore;
 
 import java.sql.Connection;
 import java.sql.PreparedStatement;
+import java.sql.ResultSet;
 import java.sql.SQLException;
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 import java.util.Objects;
 import java.util.UUID;
 import java.util.logging.Logger;
@@ -252,6 +257,69 @@ abstract class BaseSqlStorage implements Storage {
                 stmt -> stmt.setString(1, safeName),
                 rs -> parseUuidOrNull(rs.getString("uuid")), null,
                 logger, storageName(), "findUuidByUsername");
+    }
+
+    @Override
+    public StorageSnapshot exportAll() {
+        String playerSql = "SELECT p.uuid, p.username, " +
+                "s.scale, s.valid AS s_valid, " +
+                "g.gender_key, g.valid AS g_valid, " +
+                "gt.growth_seconds, gt.valid AS gt_valid " +
+                "FROM " + tables.player() + " p " +
+                "LEFT JOIN " + tables.scales() + " s ON s.player_id = p.id " +
+                "LEFT JOIN " + tables.genders() + " g ON g.player_id = p.id " +
+                "LEFT JOIN " + tables.growthTime() + " gt ON gt.player_id = p.id";
+        String playtimeSql = "SELECT p.uuid, pt.server, pt.first_seen, pt.last_seen, pt.total_seconds, pt.sessions " +
+                "FROM " + tables.playtime() + " pt " +
+                "JOIN " + tables.player() + " p ON pt.player_id = p.id";
+
+        try (Connection conn = openConnection()) {
+            Map<UUID, Map<String, PlayTime>> playtimesByUuid = new LinkedHashMap<>();
+            try (PreparedStatement stmt = conn.prepareStatement(playtimeSql);
+                 ResultSet rs = stmt.executeQuery()) {
+                while (rs.next()) {
+                    UUID uuid = parseUuidOrNull(rs.getString("uuid"));
+                    if (uuid == null) continue;
+                    String srv = sanitizeServer(rs.getString("server"));
+                    PlayTime pt = new PlayTime(
+                            rs.getLong("first_seen"),
+                            rs.getLong("last_seen"),
+                            rs.getLong("total_seconds"),
+                            rs.getInt("sessions"));
+                    playtimesByUuid.computeIfAbsent(uuid, k -> new LinkedHashMap<>()).put(srv, pt);
+                }
+            }
+
+            List<StorageSnapshot.PlayerRecord> records = new ArrayList<>();
+            try (PreparedStatement stmt = conn.prepareStatement(playerSql);
+                 ResultSet rs = stmt.executeQuery()) {
+                while (rs.next()) {
+                    UUID uuid = parseUuidOrNull(rs.getString("uuid"));
+                    if (uuid == null) continue;
+                    String username = sanitizeUsername(rs.getString("username"));
+                    Double scale = null;
+                    if (rs.getObject("s_valid") != null && rs.getBoolean("s_valid")) {
+                        double v = rs.getDouble("scale");
+                        if (!rs.wasNull() && Double.isFinite(v)) scale = v;
+                    }
+                    String gender = null;
+                    if (rs.getObject("g_valid") != null && rs.getBoolean("g_valid")) {
+                        gender = sanitizeGenderKey(rs.getString("gender_key"));
+                    }
+                    Long growthSec = null;
+                    if (rs.getObject("gt_valid") != null && rs.getBoolean("gt_valid")) {
+                        long v = rs.getLong("growth_seconds");
+                        if (!rs.wasNull()) growthSec = v;
+                    }
+                    Map<String, PlayTime> pts = playtimesByUuid.getOrDefault(uuid, Map.of());
+                    records.add(new StorageSnapshot.PlayerRecord(uuid, username, scale, gender, growthSec, pts));
+                }
+            }
+            return new StorageSnapshot(records);
+        } catch (SQLException e) {
+            PluginLog.error(logger, storageName() + " exportAll", e);
+            return null;
+        }
     }
 
     protected UUID parseUuidOrNull(String raw) {

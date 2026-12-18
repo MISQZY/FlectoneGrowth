@@ -69,6 +69,8 @@ public final class CommandRegistry {
                 SuggestionProvider.blockingStrings((context, input) -> genderSuggestions(core)));
         manager.parserRegistry().registerSuggestionProvider("online-players",
                 SuggestionProvider.blockingStrings((context, input) -> onlinePlayerSuggestions()));
+        manager.parserRegistry().registerSuggestionProvider("storage-types",
+                SuggestionProvider.blockingStrings((context, input) -> List.of("YAML", "H2", "MYSQL", "MARIADB")));
 
         // Cloud's default StandardCommandSyntaxFormatter spells out every sibling
         // literal at a branching node (e.g. "fg reload|migrate playtime", "growth

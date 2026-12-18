@@ -6,6 +6,7 @@ import org.bukkit.Statistic;
 import org.bukkit.World;
 import org.bukkit.command.CommandSender;
 import org.bukkit.entity.Player;
+import org.incendo.cloud.annotations.Argument;
 import org.incendo.cloud.annotations.Command;
 import org.incendo.cloud.annotations.CommandDescription;
 import org.incendo.cloud.annotations.Permission;
@@ -14,8 +15,13 @@ import org.misqzy.flectonegrowth.bukkit.FlectoneGrowthMessages;
 import org.misqzy.flectonegrowth.bukkit.FlectoneGrowthPlugin;
 import org.misqzy.flectonegrowth.common.di.FlectoneGrowthCore;
 import org.misqzy.flectonegrowth.common.log.PluginLog;
+import org.misqzy.flectonegrowth.common.platform.Platform;
 import org.misqzy.flectonegrowth.common.platform.PlatformPlayer;
 import org.misqzy.flectonegrowth.common.service.GrowthEngine;
+import org.misqzy.flectonegrowth.common.storage.Storage;
+import org.misqzy.flectonegrowth.common.storage.StorageFactory;
+import org.misqzy.flectonegrowth.common.storage.StorageMigrator;
+import org.misqzy.flectonegrowth.common.storage.StorageType;
 
 import java.io.File;
 import java.io.IOException;
@@ -153,6 +159,127 @@ public final class MigrateCommand {
             if (!handedOff) {
                 migrationInProgress.set(false);
             }
+        }
+    }
+
+    @Command("flectonegrowth|fg migrate storage <from> <to>")
+    @CommandDescription("Migrate all player data from one storage backend to another (YAML, H2, MYSQL, MARIADB).")
+    @Permission("flectonegrowth.admin.migrate")
+    public void migrateStorage(CommandSender sender,
+                               @Argument(value = "from", suggestions = "storage-types") String rawFrom,
+                               @Argument(value = "to", suggestions = "storage-types") String rawTo) {
+        StorageType from = parseStorageType(rawFrom);
+        if (from == null) {
+            FlectoneGrowthMessages.send(core, sender, "admin.migrate-storage-invalid-type", Map.of("type", rawFrom));
+            return;
+        }
+        StorageType to = parseStorageType(rawTo);
+        if (to == null) {
+            FlectoneGrowthMessages.send(core, sender, "admin.migrate-storage-invalid-type", Map.of("type", rawTo));
+            return;
+        }
+        if (from == to) {
+            FlectoneGrowthMessages.send(core, sender, "admin.migrate-storage-same", Map.of("type", from.name()));
+            return;
+        }
+        if (!migrationInProgress.compareAndSet(false, true)) {
+            FlectoneGrowthMessages.send(core, sender, "admin.migrate-playtime-already-running");
+            return;
+        }
+
+        boolean handedOff = false;
+        try {
+            FlectoneGrowthMessages.send(core, sender, "admin.migrate-storage-started",
+                    Map.of("from", from.name(), "to", to.name()));
+
+            if (!plugin.isEnabled()) return;
+
+            core.scheduler().runAsync(() -> {
+                Storage tempSource = null;
+                Storage tempTarget = null;
+                try {
+                    Storage active = core.storage();
+                    Platform platform = core.platform();
+
+                    if (from == active.type()) {
+                        // Persist active online sessions before exporting from the live storage.
+                        core.growthEngine().checkpointActiveSessions();
+                    }
+
+                    Storage source;
+                    if (from == active.type()) {
+                        source = active;
+                    } else {
+                        tempSource = StorageFactory.createForType(
+                                from, platform.logger(), platform.dataFolder(), core.config(), platform.driverProvider());
+                        if (!tempSource.initialize()) {
+                            throw new IllegalStateException("Could not initialize source storage " + from);
+                        }
+                        source = tempSource;
+                    }
+
+                    Storage target;
+                    if (to == active.type()) {
+                        target = active;
+                    } else {
+                        tempTarget = StorageFactory.createForType(
+                                to, platform.logger(), platform.dataFolder(), core.config(), platform.driverProvider());
+                        if (!tempTarget.initialize()) {
+                            throw new IllegalStateException("Could not initialize target storage " + to);
+                        }
+                        target = tempTarget;
+                    }
+
+                    StorageMigrator.Result result = StorageMigrator.migrate(source, target);
+
+                    boolean wroteToActive = (to == active.type());
+                    core.scheduler().runSync(() -> {
+                        if (!(sender instanceof Player p) || p.isOnline()) {
+                            FlectoneGrowthMessages.send(core, sender, "admin.migrate-storage-done", Map.of(
+                                    "from", from.name(),
+                                    "to", to.name(),
+                                    "players", String.valueOf(result.playersMigrated()),
+                                    "playtimes", String.valueOf(result.playtimeBucketsMigrated())));
+                        }
+                        if (wroteToActive) {
+                            List<PlatformPlayer> online = Bukkit.getOnlinePlayers().stream()
+                                    .<PlatformPlayer>map(BukkitPlayerAdapter::new)
+                                    .toList();
+                            core.growthEngine().refreshAfterReload(online);
+                        }
+                    });
+                } catch (RuntimeException | LinkageError e) {
+                    PluginLog.error(plugin.getLogger(), "Storage migration " + from + " -> " + to, e);
+                    core.scheduler().runSync(() -> {
+                        if (!(sender instanceof Player p) || p.isOnline()) {
+                            FlectoneGrowthMessages.send(core, sender, "admin.migrate-storage-failed",
+                                    Map.of("from", from.name(), "to", to.name()));
+                        }
+                    });
+                } finally {
+                    if (tempTarget != null) {
+                        try { tempTarget.close(); } catch (RuntimeException ignored) {}
+                    }
+                    if (tempSource != null) {
+                        try { tempSource.close(); } catch (RuntimeException ignored) {}
+                    }
+                    migrationInProgress.set(false);
+                }
+            });
+            handedOff = true;
+        } finally {
+            if (!handedOff) {
+                migrationInProgress.set(false);
+            }
+        }
+    }
+
+    private static StorageType parseStorageType(String raw) {
+        if (raw == null || raw.isBlank()) return null;
+        try {
+            return StorageType.valueOf(raw.trim().toUpperCase(java.util.Locale.ROOT));
+        } catch (IllegalArgumentException ignored) {
+            return null;
         }
     }
 
