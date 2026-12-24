@@ -11,11 +11,12 @@ import java.util.logging.Logger;
 
 /**
  * One consolidated, admin-visible report of every FlectonePulse integration point -
+ * addon registration ({@link FlectonePulseLifecycleListener}),
  * {@code <fcolor:N>} palette ({@link FlectonePulseColorResolver}), server-id reuse
  * ({@link FlectonePulseServerIdResolver}) and message dispatch
  * ({@link FlectonePulseMessageDispatcher}) - logged on enable, on this plugin's reload,
- * and (via {@link FlectonePulseLifecycleListener}) whenever FlectonePulse finishes
- * starting or reloading. Purely diagnostic; changes no behaviour.
+ * and whenever FlectonePulse finishes starting or reloading. Purely diagnostic; changes
+ * no behaviour.
  */
 public final class FlectonePulseHealthCheck {
 
@@ -30,17 +31,22 @@ public final class FlectonePulseHealthCheck {
     }
 
     public static void logSummary(JavaPlugin plugin, ConfigView integrations) {
-        logSummary(plugin, integrations, null);
+        logSummary(plugin, integrations, null, FlectonePulseLifecycleListener.RegistrationMode.NONE);
+    }
+
+    public static void logSummary(JavaPlugin plugin, ConfigView integrations, String activeServerId) {
+        logSummary(plugin, integrations, activeServerId, FlectonePulseLifecycleListener.RegistrationMode.NONE);
     }
 
     /**
      * Logs at most one concise line: nothing at INFO when FlectonePulse is absent or switched off, otherwise
-     * {@code FlectonePulse: colors 5, server-id "main", dispatch on} (WARNING if something is not working).
+     * {@code FlectonePulse: addon on, colors 5, server-id "main", dispatch on} (WARNING if something is not working).
      * Safe from any thread: off the main thread it re-schedules itself there (Bukkit's plugin manager is main-thread-only).
      */
-    public static void logSummary(JavaPlugin plugin, ConfigView integrations, String activeServerId) {
+    public static void logSummary(JavaPlugin plugin, ConfigView integrations, String activeServerId,
+                                  FlectonePulseLifecycleListener.RegistrationMode addonMode) {
         if (!BukkitScheduler.isGlobalThread()) {
-            BukkitScheduler.runGlobal(plugin, () -> logSummary(plugin, integrations, activeServerId));
+            BukkitScheduler.runGlobal(plugin, () -> logSummary(plugin, integrations, activeServerId, addonMode));
             return;
         }
         if (integrations == null) return;
@@ -71,6 +77,8 @@ public final class FlectonePulseHealthCheck {
 
         boolean problem = false;
         StringBuilder line = new StringBuilder("FlectonePulse: ");
+
+        line.append("addon ").append(formatAddonMode(addonMode)).append(", ");
 
         FlectonePulseColorResolver.Summary colors = FlectonePulseColorResolver.summarize(integrations);
         line.append(colors.text());
@@ -105,6 +113,15 @@ public final class FlectonePulseHealthCheck {
             problem |= !ready;
         }
         emit(logger, problem, line.toString());
+    }
+
+    static String formatAddonMode(FlectonePulseLifecycleListener.RegistrationMode mode) {
+        if (mode == null) return "pending";
+        return switch (mode) {
+            case ADDON -> "on";
+            case LEGACY -> "legacy";
+            case NONE -> "pending";
+        };
     }
 
     private static void emit(Logger logger, boolean problem, String line) {

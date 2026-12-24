@@ -215,7 +215,6 @@ public final class FlectoneGrowthPlugin extends JavaPlugin {
                             () -> FlectonePulseColorResolver.resolveDefaultColors(newIntegrationsConfig)));
                     if (!isEnabled()) return;
                     this.integrationsConfig = newIntegrationsConfig;
-                    FlectonePulseHealthCheck.logSummary(this, newIntegrationsConfig, serverId);
                 } catch (RuntimeException e) {
                     getLogger().severe("Reload failed, keeping the previous configuration: " + org.misqzy.flectonegrowth.common.log.PluginLog.describe(e));
                     if (onFailure != null) scheduler.runSync(onFailure);
@@ -227,6 +226,10 @@ public final class FlectoneGrowthPlugin extends JavaPlugin {
                 if (!isEnabled()) return;
                 GrowthBlockCache.clear();
                 syncPlaceholderRegistration();
+                if (pulseLifecycleListener != null) pulseLifecycleListener.syncWithConfig();
+                FlectonePulseHealthCheck.logSummary(this, this.integrationsConfig, serverId,
+                        pulseLifecycleListener != null ? pulseLifecycleListener.mode()
+                                : FlectonePulseLifecycleListener.RegistrationMode.NONE);
                 if (updateNotifier != null) updateNotifier.checkAsync();
                 if (ticker != null) ticker.restart();
 
@@ -254,13 +257,11 @@ public final class FlectoneGrowthPlugin extends JavaPlugin {
         driverProvider = new LibbyDriverProvider(getDataFolder().toPath(), getLogger());
         BukkitPlatform platform = new BukkitPlatform(this, scheduler, serverId, driverProvider);
 
-        FlectonePulseHealthCheck.logSummary(this, integrationsConfig, serverId);
-        // Permanent - FlectonePulse drops its own non-permanent listeners on every
-        // /flectonepulse reload, so this must only be called once per onEnable(),
-        // never repeated from this plugin's own /flectonegrowth reload path (see
-        // FlectonePulseLifecycleListener's class javadoc for why a second call
-        // would double up event handling instead of just refreshing state).
+        // Register before the initial health check so the startup summary immediately
+        // reflects whether FlectoneGrowth hooked in via 1.16.0's AddonRegistry or the
+        // legacy permanent listener. On /fg reload, syncWithConfig() updates it in place.
         pulseLifecycleListener = FlectonePulseLifecycleListener.registerOnce(this, scheduler, () -> this.integrationsConfig, () -> this.serverId);
+        FlectonePulseHealthCheck.logSummary(this, integrationsConfig, serverId, pulseLifecycleListener.mode());
 
         return FlectoneGrowthCore.bootstrap(platform, messenger, this::findOnline,
                 new ConfigBundle(mainConfig, loadConfig("gender.yml"), loadAllMessages(), integrationsConfig,
