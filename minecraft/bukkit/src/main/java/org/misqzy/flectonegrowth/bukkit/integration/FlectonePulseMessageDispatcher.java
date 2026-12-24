@@ -11,13 +11,16 @@ import net.flectone.pulse.service.FPlayerService;
 import org.bukkit.entity.Player;
 import org.misqzy.flectonegrowth.common.log.PluginLog;
 
+import java.util.ArrayList;
+import java.util.List;
 import java.util.logging.Logger;
 
 /**
  * Routes a fully-resolved MiniMessage string to one player through FlectonePulse's
- * {@code MessageDispatcher}, so FlectonePulse itself parses it (including
- * {@code <fcolor:N>}) and delivers it. {@link #trySend} is the sole entry point;
- * every call site falls back to local rendering when it returns {@code false}.
+ * {@code MessageDispatcher}, so FlectonePulse itself parses it (via ZeroMiniMessage
+ * on 1.16.0+ or Adventure MiniMessage on earlier releases, including {@code <fcolor:N>})
+ * and delivers it. {@link #trySend} is the sole entry point; every call site falls back
+ * to local rendering when it returns {@code false}.
  *
  * <p>No tag resolvers and no Adventure objects cross this boundary: the string
  * already has placeholders inlined as escaped text and our own colour tags expanded
@@ -28,7 +31,9 @@ import java.util.logging.Logger;
  *
  * <p>The message is a system message, not player chat, so input-sanitising and
  * chat-moderation stages are switched off via {@link MessageFlag}s (see
- * {@code DISABLED_FLAGS}; all verified to exist in api 1.14.1). Notably
+ * {@code DISABLED_FLAGS}; base flags verified to exist in api 1.14.1 through 1.16.0,
+ * with newer flags such as {@code SPAM_MODULE} resolved dynamically by name so older
+ * FlectonePulse jars never hit {@link NoSuchFieldError}). Notably
  * {@code LEGACY_COLOR_CONVERSION} (default on) would re-interpret {@code &} codes in
  * player-supplied names, and {@code REMOVE_DISABLED_TAGS} (default on) could strip our
  * gradients/colours according to permissions. {@code PLAYER_MESSAGE} (default off) is
@@ -44,6 +49,11 @@ public final class FlectonePulseMessageDispatcher {
     private static final Logger FALLBACK_LOGGER = Logger.getLogger("FlectoneGrowth");
 
     private FlectonePulseMessageDispatcher() {}
+
+    /** Package-private for tests (returns plain JDK strings to keep FlectonePulse types off outer signatures). */
+    static List<String> disabledFlagNames() {
+        return Send.disabledFlags().stream().map(Enum::name).toList();
+    }
 
     /** Verifies that both FlectonePulse's dispatch beans and our {@link Send} linkage (MessageFlag constants, etc.) initialize cleanly. */
     static boolean isReady() {
@@ -77,28 +87,45 @@ public final class FlectonePulseMessageDispatcher {
     }
 
     private static final class Send {
-        private static final MessageFlag[] DISABLED_FLAGS = {
-                MessageFlag.LEGACY_COLOR_CONVERSION,
-                MessageFlag.REMOVE_DISABLED_TAGS,
-                MessageFlag.URL_PROCESSING,
-                MessageFlag.ITEM_DETECTION,
-                MessageFlag.MENTION_MODULE,
-                MessageFlag.QUESTIONANSWER_MODULE,
-                MessageFlag.REPLACEMENT_MODULE,
-                MessageFlag.TRANSLATE_MODULE,
-                MessageFlag.NICKNAME_MODULE,
-                MessageFlag.INVISIBLE_NAME_DETECTION,
-                MessageFlag.VIOLATION_PROCESSING,
-                MessageFlag.SWEAR_MODULE,
-                MessageFlag.CAPS_MODULE,
-                MessageFlag.FLOOD_MODULE,
-                MessageFlag.FIXATION_MODULE,
-                MessageFlag.DELETE_MODULE,
-                MessageFlag.PADDING_MODULE,
-                MessageFlag.USE_CACHE,
-        };
+        private static final MessageFlag[] DISABLED_FLAGS = buildDisabledFlags();
+
+        private static MessageFlag[] buildDisabledFlags() {
+            List<MessageFlag> flags = new ArrayList<>(List.of(
+                    MessageFlag.LEGACY_COLOR_CONVERSION,
+                    MessageFlag.REMOVE_DISABLED_TAGS,
+                    MessageFlag.URL_PROCESSING,
+                    MessageFlag.ITEM_DETECTION,
+                    MessageFlag.MENTION_MODULE,
+                    MessageFlag.QUESTIONANSWER_MODULE,
+                    MessageFlag.REPLACEMENT_MODULE,
+                    MessageFlag.TRANSLATE_MODULE,
+                    MessageFlag.NICKNAME_MODULE,
+                    MessageFlag.INVISIBLE_NAME_DETECTION,
+                    MessageFlag.VIOLATION_PROCESSING,
+                    MessageFlag.SWEAR_MODULE,
+                    MessageFlag.CAPS_MODULE,
+                    MessageFlag.FLOOD_MODULE,
+                    MessageFlag.FIXATION_MODULE,
+                    MessageFlag.DELETE_MODULE,
+                    MessageFlag.PADDING_MODULE,
+                    MessageFlag.USE_CACHE
+            ));
+            // Added in FlectonePulse 1.15.x / 1.16.0: resolve by name so 1.14.x jars stay linkage-safe.
+            for (String optional : new String[]{"SPAM_MODULE"}) {
+                try {
+                    flags.add(MessageFlag.valueOf(optional));
+                } catch (IllegalArgumentException ignored) {
+                    // Older FlectonePulse version without this flag
+                }
+            }
+            return flags.toArray(MessageFlag[]::new);
+        }
 
         private Send() {}
+
+        static List<MessageFlag> disabledFlags() {
+            return List.of(DISABLED_FLAGS);
+        }
 
         static boolean isReady() {
             return DISABLED_FLAGS.length > 0
