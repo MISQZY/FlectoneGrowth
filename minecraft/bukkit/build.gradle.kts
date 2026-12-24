@@ -88,6 +88,7 @@ dependencies {
     testRuntimeOnly("org.junit.platform:junit-platform-launcher")
     testImplementation("org.spigotmc:spigot-api:${project.findProperty("spigotVersion")}")
     testImplementation("me.clip:placeholderapi:${project.findProperty("placeholderapiVersion")}")
+    testImplementation("net.flectone.pulse:api:${project.findProperty("flectonePulseVersion")}")
 }
 
 tasks.test {
