@@ -34,7 +34,7 @@ Clean defaults for quick setup, deep configuration for networks and roleplay ser
 | 4 storage backends (H2, MySQL, MariaDB, YAML) + live `/fg migrate storage` | ✅ | ⚠️ (usually 1–2) |
 | Lazy SHA-256-verified SQL driver loading via Libby (~3 MB universal JAR) | ✅ | ❌ |
 | Thread-safe PlaceholderAPI (15 placeholders + `%rel_*%`, offline) & Java API + Events | ✅ | ⚠️ (sync-only) |
-| Native **FlectonePulse** integration (`<fcolor:N>`, server ID, message dispatch) | ✅ | ❌ |
+| Native **FlectonePulse** integration (1.16+ external addon, `<fcolor:N>`, server ID, message dispatch) | ✅ | ❌ |
 | Comment-preserving automatic config & database migrations | ✅ | ❌ |
 | Zero client mods or resource packs needed | ✅ | ✅ |
 
@@ -44,7 +44,7 @@ Clean defaults for quick setup, deep configuration for networks and roleplay ser
 
 | Platform | Supported Versions | Notes |
 |---|---|---|
-| **Bukkit / Spigot / Paper / Purpur** | 1.20.5 – 1.21.x / 26.2 | Dynamic `Registry.ATTRIBUTE` resolution (`scale` / `generic.scale`) |
+| **Bukkit / Spigot / Paper / Purpur** | 1.20.5 – 1.21.x / 26.x | Dynamic `Registry.ATTRIBUTE` resolution (`scale` / `generic.scale`) |
 | **Folia** | 1.20.5 – Latest | Uses `GlobalRegionScheduler`, `EntityScheduler`, and `AsyncScheduler` |
 | **Velocity** *(optional)* | 3.4+ / 4.x | Live cross-server cache-invalidation relay (no BungeeCord support) |
 
@@ -120,7 +120,7 @@ All messages support standard **MiniMessage** tags alongside custom theme tags:
 |---|---|
 | `<primary>`, `<secondary>` | Configured in `config.yml` (`colors.primary` / `colors.secondary`) |
 | `<fcolor:N>` | Pulled live from FlectonePulse's `format.fcolor.default_colors` palette |
-| `<gradient>`, `<hover>`, `<click>`, `<#rrggbb>` | Full Adventure MiniMessage support (works on both Paper 1.20.5–1.21.4 and 1.21.5+ / 26.2) |
+| `<gradient>`, `<hover>`, `<click>`, `<#rrggbb>` | Full Adventure MiniMessage support (works on both Paper 1.20.5–1.21.4 and 1.21.5+ / 26.x) |
 
 ## 🎮 Commands & Permissions
 
@@ -172,7 +172,7 @@ All 15 placeholders are **async-safe** (backed by volatile snapshots & cached of
 
 | Integration | What it adds |
 |---|---|
-| 💬 **[FlectonePulse](https://github.com/Flectone/FlectonePulse)** | Reuses configured `server-id`, routes chat through FlectonePulse's pipeline, and inherits its `<fcolor:N>` color palette (each toggleable in `integrations.yml`) |
+| 💬 **[FlectonePulse](https://github.com/Flectone/FlectonePulse)** | Registers as a native external addon on FlectonePulse 1.16.0+ (with automatic fallback for earlier versions), reuses configured `server-id`, routes chat through FlectonePulse's pipeline, and inherits its `<fcolor:N>` color palette (each toggleable in `integrations.yml`) |
 | 🧩 **[PlaceholderAPI](https://github.com/PlaceholderAPI/PlaceholderAPI)** | 15 async-safe `%flectonegrowth_*%` placeholders, viewer-localized `%rel_flectonegrowth_*%`, explicit locale suffixes, and offline support |
 | 🗣️ **Geyser / Floodgate** | `VARCHAR(32)` usernames so prefixed Bedrock gamertags never truncate |
 | ⚙️ **Java API & Events** | Thread-safe `FlectoneGrowthAPI` via Bukkit `ServicesManager` + `PlayerScaleChangeEvent`, `PlayerGenderChangeEvent`, `PlayerMaxGrowthReachedEvent` |
